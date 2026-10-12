@@ -15,8 +15,8 @@
       {
         "label": "main",
         "title": "KeyDeck",
-        "width": 720,
-        "height": 160,
+        "width": 560,
+        "height": 128,
         "center": true,
         "visible": false,
         "decorations": false,

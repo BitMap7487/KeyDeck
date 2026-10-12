@@ -1,5 +1,39 @@
 @import "tailwindcss";
 
+/* KeyDeck default theme tokens. Future themes override these. */
+@theme {
+  /* Case: the outer body of the launcher */
+  --color-case-hi: #44474d;
+  --color-case-lo: #2f3135;
+  --color-case-edge: #5b5f66;
+  /* Well: the recessed input area */
+  --color-well: #1c1d20;
+  /* Keycaps */
+  --color-key: #4d5056;
+  --color-key-edge: #222326;
+  /* Accent: filled prompt key, caret, focus border */
+  --color-accent: #f0546f;
+  --color-accent-edge: #b5324b;
+  --color-accent-ink: #2b0d14;
+  --color-ink: #f1f2f4;
+  --color-muted: #a3a7ae;
+
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", ui-monospace, Consolas, monospace;
+
+  --animate-pop: pop 140ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
 html,
 body,
 #root {
@@ -7,4 +41,11 @@ body,
   height: 100%;
   margin: 0;
   overflow: hidden;
+  font-family: var(--font-sans);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+  }
 }
