@@ -1,0 +1,24 @@
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+
+const run = promisify(execFile);
+
+module.exports = {
+    trigger: 'docker restart',
+    title: 'Docker: Restart containers',
+    description: 'Restart every running container',
+
+    execute: async () => {
+        try {
+            const { stdout } = await run('docker', ['ps', '-q']);
+            const ids = stdout.split(/\s+/).filter(Boolean);
+            if (ids.length === 0) {
+                return { success: true, output: 'No running containers' };
+            }
+            await run('docker', ['restart', ...ids]);
+            return { success: true, output: `Restarted ${ids.length} container(s)` };
+        } catch (err) {
+            return { success: false, error: err.message };
+        }
+    }
+};

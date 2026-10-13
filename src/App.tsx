@@ -1,38 +1,57 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { invoke } from '@tauri-apps/api/core'
+import { LogicalSize } from '@tauri-apps/api/dpi'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { Hint } from './Key'
+import { ResultList } from './ResultList'
+import { optionId, type Hit, type Status } from './search'
 
-function Key({ children }: { children: ReactNode }) {
-  return (
-    <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-white/10 border-b-2 border-b-key-edge bg-key px-1 font-mono text-[10px] leading-none text-muted shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
-      {children}
-    </kbd>
-  )
-}
-
-function Hint({ keys, label }: { keys: string[]; label: string }) {
-  return (
-    <span className="flex items-center gap-1.5">
-      {keys.map((k) => (
-        <Key key={k}>{k}</Key>
-      ))}
-      <span>{label}</span>
-    </span>
-  )
-}
+/** Window width. Keep in sync with tauri.conf.json and WIDTH in lib.rs. */
+const WINDOW_WIDTH = 560
+/** Transparent breathing room around the card (p-4 on each side). */
+const WINDOW_CHROME = 32
 
 export default function App() {
   const inputRef = useRef<HTMLInputElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
+  const listId = useId()
 
+  const [query, setQuery] = useState('')
+  const [result, setResult] = useState<{ query: string; hits: Hit[] }>({ query: '', hits: [] })
+  const [selected, setSelected] = useState(0)
+  const [status, setStatus] = useState<Status>({ pluginCount: 0, problems: [] })
+  // Bumped when the plugins folder changed, to re-run the current search.
+  const [pluginsVersion, setPluginsVersion] = useState(0)
+
+  // A lone ">" (command mode marker) is not a search.
+  const active = query.replace(/^\s*>/, '').trim().length > 0
+  const hits = active ? result.hits : []
+  const showEmpty = active && result.query === query && hits.length === 0
+  const hasList = hits.length > 0
+
+  // Fuzzy search runs in Rust. Stale responses are dropped; the previous list stays visible
+  // until the new one arrives, so the list doesn't flicker while typing.
+  useEffect(() => {
+    if (!active) return
+    let stale = false
+    invoke<Hit[]>('search', { query })
+      .then((found) => {
+        if (stale) return
+        setResult({ query, hits: found })
+        setSelected(0)
+      })
+      .catch(console.error)
+    return () => {
+      stale = true
+    }
+  }, [query, active, pluginsVersion])
+
+  // Window focus, pop-in animation, and reset-on-hide.
   useEffect(() => {
     const win = getCurrentWindow()
 
     const onShown = () => {
-      const input = inputRef.current
-      if (input) {
-        input.focus()
-        input.select()
-      }
+      inputRef.current?.focus()
       // Replay the pop-in animation each time the window appears.
       const card = cardRef.current
       if (card) {
@@ -42,10 +61,28 @@ export default function App() {
       }
     }
 
-    onShown()
+    const onHidden = () => {
+      setQuery('')
+      setResult({ query: '', hits: [] })
+      setSelected(0)
+    }
 
-    // Rust emits this right after show() + set_focus().
+    const loadStatus = () => {
+      invoke<Status>('get_status').then(setStatus).catch(console.error)
+    }
+
+    const onPluginsChanged = () => {
+      loadStatus()
+      setPluginsVersion((v) => v + 1)
+    }
+
+    onShown()
+    loadStatus()
+
+    // Rust emits these right after show()+set_focus(), hide(), and a plugins folder reload.
     const unlistenShown = win.listen('keydeck://shown', onShown)
+    const unlistenHidden = win.listen('keydeck://hidden', onHidden)
+    const unlistenPlugins = win.listen('keydeck://plugins-changed', onPluginsChanged)
     // Fallback: any time the window regains focus.
     const unlistenFocus = win.onFocusChanged(({ payload: focused }) => {
       if (focused) inputRef.current?.focus()
@@ -53,19 +90,57 @@ export default function App() {
 
     return () => {
       unlistenShown.then((fn) => fn())
+      unlistenHidden.then((fn) => fn())
+      unlistenPlugins.then((fn) => fn())
       unlistenFocus.then((fn) => fn())
     }
   }, [])
 
+  // The window is transparent and exactly as tall as the card, so it grows downward with the list.
+  useEffect(() => {
+    const card = cardRef.current
+    if (!card) return
+    const win = getCurrentWindow()
+    const sync = () => {
+      const height = Math.ceil(card.offsetHeight) + WINDOW_CHROME
+      void win.setSize(new LogicalSize(WINDOW_WIDTH, height))
+    }
+    const observer = new ResizeObserver(sync)
+    observer.observe(card)
+    sync()
+    return () => observer.disconnect()
+  }, [])
+
+  // Rust hides the window immediately, then runs the plugin in the background. The full query
+  // goes along so the plugin receives the arguments typed after its trigger.
+  const run = (hit: Hit | undefined) => {
+    if (hit) void invoke('run_command', { trigger: hit.trigger, query })
+  }
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      void getCurrentWindow().hide()
+    if (e.nativeEvent.isComposing) return
+    switch (e.key) {
+      case 'Escape':
+        e.preventDefault()
+        void invoke('hide')
+        break
+      case 'ArrowDown':
+        e.preventDefault()
+        if (hasList) setSelected((s) => (s + 1) % hits.length)
+        break
+      case 'ArrowUp':
+        e.preventDefault()
+        if (hasList) setSelected((s) => (s - 1 + hits.length) % hits.length)
+        break
+      case 'Enter':
+        e.preventDefault()
+        run(hits[selected])
+        break
     }
   }
 
   return (
-    <div className="flex h-full w-full items-center justify-center p-4">
+    <div className="flex h-full w-full items-start justify-center p-4">
       {/* Case */}
       <div
         ref={cardRef}
@@ -83,13 +158,48 @@ export default function App() {
             ref={inputRef}
             autoFocus
             type="text"
+            role="combobox"
+            aria-expanded={hasList}
+            aria-controls={listId}
+            aria-activedescendant={hasList ? optionId(listId, selected) : undefined}
+            aria-label="Search commands"
             spellCheck={false}
             autoComplete="off"
             placeholder="Type a command or search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
             className="h-8 w-full bg-transparent font-mono text-base text-ink caret-accent outline-none placeholder:text-muted/60"
           />
         </div>
+
+        {/* Results */}
+        {hasList && (
+          <ResultList
+            id={listId}
+            hits={hits}
+            selected={selected}
+            onSelect={setSelected}
+            onRun={run}
+          />
+        )}
+        {showEmpty && (
+          <p className="mt-2 px-3 py-2.5 text-xs text-muted">
+            No commands match “{query.replace(/^\s*>/, '').trim()}”. Try fewer letters.
+          </p>
+        )}
+
+        {/* Plugin problems (Node missing, broken plugin, empty folder) */}
+        {!active && status.problems.length > 0 && (
+          <ul className="mt-2 space-y-1 px-3 py-1 text-xs text-muted" aria-label="Plugin problems">
+            {status.problems.map((problem) => (
+              <li key={problem} className="flex gap-2">
+                <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                <span className="break-words">{problem}</span>
+              </li>
+            ))}
+          </ul>
+        )}
 
         {/* Hints */}
         <div className="flex items-center justify-between px-1.5 pt-2 pb-0.5 text-[11px] text-muted">
