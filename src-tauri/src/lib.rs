@@ -110,6 +110,23 @@ fn run_command(
     }
 }
 
+/// Reload the plugins right now, e.g. after the user installed Node.js. Async, so the Node
+/// process it starts never blocks the main thread.
+#[tauri::command]
+async fn recheck_plugins(app: AppHandle) -> Status {
+    let Some(registry) = app.try_state::<Registry>() else {
+        return Status::default();
+    };
+    registry.reload();
+    let _ = app.emit(PLUGINS_CHANGED_EVENT, ());
+    registry.status()
+}
+
+#[tauri::command]
+fn open_node_download() {
+    let _ = std::process::Command::new("explorer").arg("https://nodejs.org/en/download").spawn();
+}
+
 #[tauri::command]
 fn hide(window: WebviewWindow) {
     hide_launcher(&window);
@@ -235,6 +252,8 @@ pub fn run() {
             search,
             get_status,
             run_command,
+            recheck_plugins,
+            open_node_download,
             hide,
             toast::get_toast,
             toast::dismiss_toast,

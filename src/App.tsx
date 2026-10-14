@@ -19,7 +19,13 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [result, setResult] = useState<{ query: string; hits: Hit[] }>({ query: '', hits: [] })
   const [selected, setSelected] = useState(0)
-  const [status, setStatus] = useState<Status>({ pluginCount: 0, problems: [] })
+  const [status, setStatus] = useState<Status>({
+    pluginCount: 0,
+    problems: [],
+    nodeMissing: false,
+    firstRun: false,
+  })
+  const [checking, setChecking] = useState(false)
   // Bumped when the plugins folder changed, to re-run the current search.
   const [pluginsVersion, setPluginsVersion] = useState(0)
 
@@ -80,7 +86,11 @@ export default function App() {
     loadStatus()
 
     // Rust emits these right after show()+set_focus(), hide(), and a plugins folder reload.
-    const unlistenShown = win.listen('keydeck://shown', onShown)
+    // The status also changes without a reload (the first-run tip goes away after a run).
+    const unlistenShown = win.listen('keydeck://shown', () => {
+      onShown()
+      loadStatus()
+    })
     const unlistenHidden = win.listen('keydeck://hidden', onHidden)
     const unlistenPlugins = win.listen('keydeck://plugins-changed', onPluginsChanged)
     // Fallback: any time the window regains focus.
@@ -110,6 +120,18 @@ export default function App() {
     sync()
     return () => observer.disconnect()
   }, [])
+
+  // After installing Node.js: look for it again and reload the plugins, without a restart.
+  const recheck = () => {
+    setChecking(true)
+    invoke<Status>('recheck_plugins')
+      .then(setStatus)
+      .catch(console.error)
+      .finally(() => {
+        setChecking(false)
+        inputRef.current?.focus()
+      })
+  }
 
   // Rust hides the window immediately, then runs the plugin in the background. The full query
   // goes along so the plugin receives the arguments typed after its trigger.
@@ -189,7 +211,47 @@ export default function App() {
           </p>
         )}
 
-        {/* Plugin problems (Node missing, broken plugin, empty folder) */}
+        {/* Node.js missing: plugins cannot load until it is installed */}
+        {!active && status.nodeMissing && (
+          <div
+            role="alert"
+            className="mt-2 rounded-xl border border-black/60 bg-well px-3 py-2.5 text-xs text-muted shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)]"
+          >
+            <p className="text-sm font-semibold text-ink">Node.js is required for plugins</p>
+            <p className="mt-1">
+              KeyDeck runs plugins with Node.js, and it was not found on this PC. Install the LTS
+              version, then press “Check again”. No restart needed.
+            </p>
+            <div className="mt-2 flex gap-2">
+              <button
+                type="button"
+                onClick={() => void invoke('open_node_download')}
+                className="rounded-md border-b-[3px] border-accent-edge bg-accent px-2.5 py-1 font-semibold text-accent-ink hover:brightness-110 active:translate-y-px active:border-b-2"
+              >
+                Get Node.js
+              </button>
+              <button
+                type="button"
+                onClick={recheck}
+                disabled={checking}
+                className="rounded-md border border-white/10 border-b-[3px] border-b-key-edge bg-key px-2.5 py-1 text-ink hover:brightness-110 active:translate-y-px disabled:opacity-60"
+              >
+                {checking ? 'Checking…' : 'Check again'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* First run: say what to try */}
+        {!active && status.firstRun && !status.nodeMissing && status.pluginCount > 0 && (
+          <p className="mt-2 px-3 py-2 text-xs text-muted">
+            Welcome to KeyDeck. Try typing <span className="font-mono text-ink">echo hello</span>{' '}
+            and press <span className="font-mono text-ink">Enter</span>. Your plugins live in
+            the folder you can open from the tray icon.
+          </p>
+        )}
+
+        {/* Plugin problems (broken plugin, empty folder) */}
         {!active && status.problems.length > 0 && (
           <ul className="mt-2 space-y-1 px-3 py-1 text-xs text-muted" aria-label="Plugin problems">
             {status.problems.map((problem) => (

@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::SystemTime;
 
@@ -56,11 +57,15 @@ pub struct SearchHit {
     pub description: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub plugin_count: usize,
     pub problems: Vec<String>,
+    /// Node.js could not be started, so no plugin can load or run. Shown as its own help panel.
+    pub node_missing: bool,
+    /// The plugins folder was created in this session and nothing has been run yet.
+    pub first_run: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -175,8 +180,9 @@ fn runner_path(plugins_dir: &Path) -> PathBuf {
 }
 
 /// Write the runner next to the plugins folder, and seed the folder with the starter plugins
-/// the first time it is created. An existing folder is never touched.
-fn ensure_runtime(plugins_dir: &Path) {
+/// the first time it is created. An existing folder is never touched. Returns whether the folder
+/// was created now.
+fn ensure_runtime(plugins_dir: &Path) -> bool {
     let runner = runner_path(plugins_dir);
     if let Some(parent) = runner.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -190,7 +196,7 @@ fn ensure_runtime(plugins_dir: &Path) {
     if !plugins_dir.exists() {
         if let Err(err) = std::fs::create_dir_all(plugins_dir) {
             error!("could not create {}: {err}", plugins_dir.display());
-            return;
+            return false;
         }
         for (name, source) in DEFAULT_PLUGINS {
             if let Err(err) = std::fs::write(plugins_dir.join(name), source) {
@@ -198,7 +204,9 @@ fn ensure_runtime(plugins_dir: &Path) {
             }
         }
         info!("created plugins folder at {}", plugins_dir.display());
+        return true;
     }
+    false
 }
 
 /// Cheap change detector: names, sizes and modification times of everything in the folder
@@ -433,11 +441,12 @@ struct Inner {
 pub struct Registry {
     dir: PathBuf,
     inner: RwLock<Inner>,
+    first_run: AtomicBool,
 }
 
 impl Registry {
     pub fn new(dir: PathBuf) -> Self {
-        Registry { dir, inner: RwLock::new(Inner::default()) }
+        Registry { dir, inner: RwLock::new(Inner::default()), first_run: AtomicBool::new(false) }
     }
 
     pub fn dir(&self) -> &Path {
@@ -446,7 +455,7 @@ impl Registry {
 
     /// Prepare the plugins folder and load everything in it.
     pub fn init(&self) {
-        ensure_runtime(&self.dir);
+        self.first_run.store(ensure_runtime(&self.dir), Ordering::Relaxed);
         self.reload();
     }
 
@@ -480,12 +489,20 @@ impl Registry {
 
     pub fn status(&self) -> Status {
         let inner = self.inner.read().unwrap();
+        let node_missing = inner.problems.iter().any(|p| p == NODE_MISSING);
+        // A missing Node.js has its own panel, so it is not repeated in the list.
+        let others: Vec<&String> = inner.problems.iter().filter(|p| *p != NODE_MISSING).collect();
         let mut problems: Vec<String> =
-            inner.problems.iter().take(MAX_PROBLEMS_SHOWN).cloned().collect();
-        if inner.problems.len() > MAX_PROBLEMS_SHOWN {
-            problems.push(format!("…and {} more", inner.problems.len() - MAX_PROBLEMS_SHOWN));
+            others.iter().take(MAX_PROBLEMS_SHOWN).map(|p| p.to_string()).collect();
+        if others.len() > MAX_PROBLEMS_SHOWN {
+            problems.push(format!("…and {} more", others.len() - MAX_PROBLEMS_SHOWN));
         }
-        Status { plugin_count: inner.plugins.len(), problems }
+        Status {
+            plugin_count: inner.plugins.len(),
+            problems,
+            node_missing,
+            first_run: self.first_run.load(Ordering::Relaxed),
+        }
     }
 
     /// Find the plugin for `trigger` and the arguments typed after it in `query`.
@@ -504,6 +521,7 @@ impl Registry {
         args: Vec<String>,
         on_done: impl FnOnce(RunReport) + Send + 'static,
     ) -> JoinHandle<()> {
+        self.first_run.store(false, Ordering::Relaxed);
         let mut cmd = node_command(&self.dir);
         cmd.arg("run")
             .arg(&plugin.file)
@@ -716,6 +734,35 @@ mod tests {
         let report = rx.recv().unwrap();
         assert!(report.success);
         assert_eq!(report.message.as_deref(), Some("done"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn missing_node_is_a_flag_not_a_problem_line() {
+        let registry = Registry::new(PathBuf::from("unused"));
+        *registry.inner.write().unwrap() = Inner {
+            problems: vec![NODE_MISSING.to_string(), "broken.js: oops".to_string()],
+            ..Inner::default()
+        };
+        let status = registry.status();
+        assert!(status.node_missing);
+        assert_eq!(status.problems, ["broken.js: oops"]);
+    }
+
+    #[test]
+    fn first_run_is_flagged_until_something_runs() {
+        let dir = temp_plugins_dir("firstrun");
+        let registry = Registry::new(dir.clone());
+        registry.init();
+        assert!(registry.status().first_run);
+
+        let (plugin, args) = registry.resolve("echo", "echo hi").unwrap();
+        registry.run(plugin, args, |_| {}).join().unwrap();
+        assert!(!registry.status().first_run);
+
+        let again = Registry::new(dir.clone());
+        again.init();
+        assert!(!again.status().first_run, "folder already existed");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
