@@ -14,7 +14,7 @@ A global keystroke launcher for Windows, in the spirit of Spotlight and PowerToy
 - Fuzzy search (Rust, [`nucleo-matcher`](https://crates.io/crates/nucleo-matcher)) over your plugins, so `dckr rstrt` finds `docker restart`
 - Result list that grows the window downward, with `Up`/`Down` to select and `Enter` to run
 - `Enter` closes the launcher instantly and runs the plugin in the background; whatever it prints and returns is logged
-- Plugins are plain Node.js files, auto-loaded from a folder: no registration step. New and edited plugins are picked up the next time the launcher opens
+- Plugins are plain Node.js files, auto-loaded from a folder: no registration step. New and edited plugins are picked up automatically, even while the launcher is open
 - System tray icon with Open KeyDeck, hotkey status, Open plugins folder, View logs and Quit. Left-click opens the launcher
 - After a plugin runs, a small notification in the bottom-right corner shows its output or why it failed, with a Copy button. It never takes focus, and plugins that return nothing stay quiet
 - If `Alt + Space` cannot be registered (another program owns it), the tray menu and a notification say so, and the log has the reason
@@ -135,7 +135,7 @@ How to read it: the **Done** section is what exists today. Each release has a go
 - [x] **Must: Config file with a rebindable hotkey.** A plain `config.json` in `%APPDATA%\KeyDeck` is enough. A GUI comes later.
 - [x] **Must: Launch at login,** toggled from the tray.
 - [x] **Must: Clear first-run and missing-Node experience.** If Node.js is not found, the launcher shows how to fix it, rather than only logging.
-- [ ] **Should: Hot reload of plugins.** Watch the plugins folder instead of re-scanning on every open. Not needed for correctness, but it makes writing plugins much nicer.
+- [x] **Should: Hot reload of plugins.** Watch the plugins folder instead of re-scanning on every open. Not needed for correctness, but it makes writing plugins much nicer.
 - [ ] **Could: Multi-monitor placement.** Open on the monitor with the cursor and handle DPI scaling.
 
 ### v0.2 "Daily driver": it replaces the Start menu

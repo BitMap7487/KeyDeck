@@ -69,6 +69,46 @@ fn refresh_plugins(app: &AppHandle) {
     });
 }
 
+/// Watch the plugins folder and reload when something in it changes, so a plugin you are
+/// writing shows up in the open launcher without closing it. Bursts of events (an editor saving
+/// a file) are merged into one reload. If watching is not possible, the reload on every open
+/// above still keeps things current.
+fn watch_plugins(app: &AppHandle) {
+    use notify::{RecursiveMode, Watcher};
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    let Some(dir) = app.try_state::<Registry>().map(|r| r.dir().to_path_buf()) else { return };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let (tx, rx) = channel();
+        let mut watcher = match notify::recommended_watcher(tx) {
+            Ok(watcher) => watcher,
+            Err(err) => return log::warn!("plugin hot reload is off: {err}"),
+        };
+        if let Err(err) = watcher.watch(&dir, RecursiveMode::Recursive) {
+            return log::warn!("plugin hot reload is off: could not watch {}: {err}", dir.display());
+        }
+        log::info!("watching {} for plugin changes", dir.display());
+
+        while rx.recv().is_ok() {
+            // Wait for the burst to settle.
+            loop {
+                match rx.recv_timeout(Duration::from_millis(300)) {
+                    Ok(_) => continue,
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            let changed =
+                app.try_state::<Registry>().is_some_and(|registry| registry.reload_if_changed());
+            if changed {
+                let _ = app.emit(PLUGINS_CHANGED_EVENT, ());
+            }
+        }
+    });
+}
+
 #[tauri::command]
 fn search(registry: State<'_, Registry>, query: String) -> Vec<SearchHit> {
     registry.search(&query)
@@ -243,6 +283,7 @@ pub fn run() {
             app.manage(ActiveHotkey(Mutex::new(None)));
 
             let handle = app.handle();
+            watch_plugins(handle);
             toast::create_window(handle)?;
             tray::build(handle)?;
             reload_config(handle, false);
