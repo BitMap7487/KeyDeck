@@ -19,6 +19,7 @@ A global keystroke launcher for Windows, in the spirit of Spotlight and PowerToy
 - After a plugin runs, a small notification in the bottom-right corner shows its output or why it failed, with a Copy button. It never takes focus, and plugins that return nothing stay quiet
 - If `Alt + Space` cannot be registered (another program owns it), the tray menu and a notification say so, and the log has the reason
 - Settings live in `%APPDATA%\KeyDeck\config.json`, created on first start. `hotkey` rebinds the shortcut (for example `"Ctrl+Shift+K"`); the tray has Open config file and Reload config
+- **Launch at login** is a check item in the tray menu (it adds or removes KeyDeck in the Windows startup list). In `tauri dev` it registers the debug build, so switch it off again when you are done
 - Only one instance runs: starting KeyDeck again opens the launcher of the running one
 - Arguments after the trigger are passed to the plugin: `echo hello "big world"` runs `echo` with `["hello", "big world"]`
 
@@ -131,7 +132,7 @@ How to read it: the **Done** section is what exists today. Each release has a go
 **Sprint 2: Configuration and first run**
 
 - [x] **Must: Config file with a rebindable hotkey.** A plain `config.json` in `%APPDATA%\KeyDeck` is enough. A GUI comes later.
-- [ ] **Must: Launch at login,** toggled from the tray.
+- [x] **Must: Launch at login,** toggled from the tray.
 - [ ] **Must: Clear first-run and missing-Node experience.** If Node.js is not found, the launcher shows how to fix it, rather than only logging.
 - [ ] **Should: Hot reload of plugins.** Watch the plugins folder instead of re-scanning on every open. Not needed for correctness, but it makes writing plugins much nicer.
 - [ ] **Could: Multi-monitor placement.** Open on the monitor with the cursor and handle DPI scaling.

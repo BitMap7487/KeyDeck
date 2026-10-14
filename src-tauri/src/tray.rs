@@ -5,21 +5,28 @@ use std::path::Path;
 use std::process::Command;
 
 use log::warn;
-use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 
+use tauri_plugin_autostart::ManagerExt;
+
 use crate::plugins::Registry;
+use crate::toast::{self, Kind, Toast};
 
 const ID_OPEN: &str = "open";
 const ID_PLUGINS: &str = "plugins";
 const ID_CONFIG: &str = "config";
 const ID_RELOAD: &str = "reload";
 const ID_LOGS: &str = "logs";
+const ID_AUTOSTART: &str = "autostart";
 const ID_QUIT: &str = "quit";
 
 /// The disabled menu line that says whether the hotkey is registered.
 pub struct HotkeyItem(MenuItem<Wry>);
+
+/// The "Launch at login" check mark.
+struct AutostartItem(CheckMenuItem<Wry>);
 
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItemBuilder::with_id(ID_OPEN, "Open KeyDeck").build(app)?;
@@ -28,6 +35,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let config = MenuItemBuilder::with_id(ID_CONFIG, "Open config file").build(app)?;
     let reload = MenuItemBuilder::with_id(ID_RELOAD, "Reload config").build(app)?;
     let logs = MenuItemBuilder::with_id(ID_LOGS, "View logs").build(app)?;
+    let autostart = CheckMenuItemBuilder::with_id(ID_AUTOSTART, "Launch at login")
+        .checked(app.autolaunch().is_enabled().unwrap_or(false))
+        .build(app)?;
     let quit = MenuItemBuilder::with_id(ID_QUIT, "Quit KeyDeck").build(app)?;
 
     let menu = MenuBuilder::new(app)
@@ -39,6 +49,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .item(&config)
         .item(&reload)
         .item(&PredefinedMenuItem::separator(app)?)
+        .item(&autostart)
         .item(&quit)
         .build()?;
 
@@ -52,6 +63,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             ID_LOGS => open_logs(app),
             ID_CONFIG => open_config(),
             ID_RELOAD => crate::reload_config(app, true),
+            ID_AUTOSTART => toggle_autostart(app),
             ID_QUIT => app.exit(0),
             _ => {}
         })
@@ -71,6 +83,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     builder.build(app)?;
 
     app.manage(HotkeyItem(hotkey));
+    app.manage(AutostartItem(autostart));
     Ok(())
 }
 
@@ -96,6 +109,28 @@ pub fn open_logs(app: &AppHandle) {
             open_folder(&dir);
         }
         Err(err) => warn!("could not find the log folder: {err}"),
+    }
+}
+
+/// Flip "Launch at login" in the Windows startup registry, and make the check mark show what
+/// actually happened (the menu flips it on click, even when the change fails).
+fn toggle_autostart(app: &AppHandle) {
+    let autolaunch = app.autolaunch();
+    let enable = !autolaunch.is_enabled().unwrap_or(false);
+    let result = if enable { autolaunch.enable() } else { autolaunch.disable() };
+    if let Err(err) = &result {
+        warn!("could not change launch at login: {err}");
+        toast::show(
+            app,
+            Toast {
+                kind: Kind::Error,
+                title: "Could not change launch at login".into(),
+                body: err.to_string(),
+            },
+        );
+    }
+    if let Some(item) = app.try_state::<AutostartItem>() {
+        let _ = item.0.set_checked(autolaunch.is_enabled().unwrap_or(false));
     }
 }
 
