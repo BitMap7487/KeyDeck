@@ -118,7 +118,13 @@ export default function App() {
     const observer = new ResizeObserver(sync)
     observer.observe(card)
     sync()
-    return () => observer.disconnect()
+    // Rust shrinks the window to the compact size on hide, and content that stays (the Node.js
+    // panel, plugin problems) would not resize again, so fit the window every time it is shown.
+    const unlistenShown = win.listen('keydeck://shown', sync)
+    return () => {
+      observer.disconnect()
+      unlistenShown.then((fn) => fn())
+    }
   }, [])
 
   // After installing Node.js: look for it again and reload the plugins, without a restart.
