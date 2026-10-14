@@ -348,41 +348,74 @@ fn display_value(value: &serde_json::Value) -> String {
     }
 }
 
-fn log_run(trigger: &str, result: io::Result<Output>) {
+/// What happened when a plugin ran, for the notification shown to the user.
+#[derive(Debug, Clone)]
+pub struct RunReport {
+    pub title: String,
+    pub success: bool,
+    /// The plugin's output on success, or the reason it failed. `None` when there is nothing to say.
+    pub message: Option<String>,
+}
+
+/// Log everything a run produced and boil it down to a `RunReport`.
+fn finish_run(plugin: &Plugin, result: io::Result<Output>) -> RunReport {
+    let trigger = plugin.trigger.as_str();
+    let report = |success: bool, message: Option<String>| RunReport {
+        title: plugin.title.clone(),
+        success,
+        message,
+    };
+
     let output = match result {
         Ok(output) => output,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             error!("[{trigger}] {NODE_MISSING}");
-            return;
+            return report(false, Some(NODE_MISSING.to_string()));
         }
         Err(err) => {
             error!("[{trigger}] could not run: {err}");
-            return;
+            return report(false, Some(format!("Could not run: {err}")));
         }
     };
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     for line in stdout.lines().filter(|l| !l.trim().is_empty() && !l.starts_with(SENTINEL)) {
         info!("[{trigger}] {line}");
     }
-    for line in String::from_utf8_lossy(&output.stderr).lines().filter(|l| !l.trim().is_empty()) {
+    for line in stderr.lines().filter(|l| !l.trim().is_empty()) {
         warn!("[{trigger}] {line}");
     }
 
     let result = extract_payload(&stdout).and_then(|p| serde_json::from_str::<RunResult>(p).ok());
     match result {
-        Some(r) if r.success => match r.output {
-            Some(value) => info!("[{trigger}] succeeded: {}", display_value(&value)),
-            None => info!("[{trigger}] succeeded"),
-        },
+        Some(r) if r.success => {
+            let message = r.output.as_ref().map(display_value).filter(|m| !m.trim().is_empty());
+            match &message {
+                Some(m) => info!("[{trigger}] succeeded: {m}"),
+                None => info!("[{trigger}] succeeded"),
+            }
+            report(true, message)
+        }
         Some(r) => {
             let reason = r
                 .error
                 .or_else(|| r.output.as_ref().map(display_value))
+                .filter(|m| !m.trim().is_empty())
                 .unwrap_or_else(|| "no details".into());
             error!("[{trigger}] failed: {reason}");
+            report(false, Some(reason))
         }
-        None => warn!("[{trigger}] exited with {} and returned no result", output.status),
+        None => {
+            warn!("[{trigger}] exited with {} and returned no result", output.status);
+            let detail = stderr.trim();
+            let message = if detail.is_empty() {
+                format!("Exited with {} and returned no result.", output.status)
+            } else {
+                detail.to_string()
+            };
+            report(false, Some(message))
+        }
     }
 }
 
@@ -405,6 +438,10 @@ pub struct Registry {
 impl Registry {
     pub fn new(dir: PathBuf) -> Self {
         Registry { dir, inner: RwLock::new(Inner::default()) }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// Prepare the plugins folder and load everything in it.
@@ -460,8 +497,13 @@ impl Registry {
     }
 
     /// Run a plugin and return immediately. A worker thread waits for it, so the launcher never
-    /// blocks on it, and logs whatever it prints and returns.
-    pub fn run(&self, plugin: Plugin, args: Vec<String>) -> JoinHandle<()> {
+    /// blocks on it, logs whatever it prints and returns, and then hands the outcome to `on_done`.
+    pub fn run(
+        &self,
+        plugin: Plugin,
+        args: Vec<String>,
+        on_done: impl FnOnce(RunReport) + Send + 'static,
+    ) -> JoinHandle<()> {
         let mut cmd = node_command(&self.dir);
         cmd.arg("run")
             .arg(&plugin.file)
@@ -471,7 +513,7 @@ impl Registry {
 
         std::thread::spawn(move || {
             let result = cmd.spawn().and_then(|child| child.wait_with_output());
-            log_run(&plugin.trigger, result);
+            on_done(finish_run(&plugin, result));
         })
     }
 }
@@ -662,13 +704,61 @@ mod tests {
         assert_eq!(args, ["hello", "big world"]);
 
         let started = std::time::Instant::now();
-        let handle = registry.run(plugin, args);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = registry.run(plugin, args, move |report| tx.send(report).unwrap());
         assert!(started.elapsed() < std::time::Duration::from_millis(500), "run() blocked");
         assert!(!marker.exists(), "plugin should still be running");
 
         handle.join().unwrap();
         let written = std::fs::read_to_string(&marker).expect("plugin never ran");
         assert_eq!(written, r#"["hello","big world"]"#);
+
+        let report = rx.recv().unwrap();
+        assert!(report.success);
+        assert_eq!(report.message.as_deref(), Some("done"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn failures_and_output_are_reported() {
+        let dir = temp_plugins_dir("report");
+        let registry = Registry::new(dir.clone());
+        registry.init();
+        std::fs::write(
+            dir.join("boom.js"),
+            "module.exports = { trigger: 'boom', title: 'Boom', execute: async () => { throw new Error('kaput') } }",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("quiet.js"),
+            "module.exports = { trigger: 'quiet', title: 'Quiet', execute: async () => ({ success: true }) }",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("nope.js"),
+            "module.exports = { trigger: 'nope', title: 'Nope', execute: async () => ({ success: false, error: 'not today' }) }",
+        )
+        .unwrap();
+        registry.reload();
+
+        let run = |trigger: &str| {
+            let (plugin, args) = registry.resolve(trigger, trigger).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            registry.run(plugin, args, move |report| tx.send(report).unwrap()).join().unwrap();
+            rx.recv().unwrap()
+        };
+
+        let boom = run("boom");
+        assert!(!boom.success);
+        assert!(boom.message.unwrap().contains("kaput"));
+
+        let quiet = run("quiet");
+        assert!(quiet.success);
+        assert_eq!(quiet.message, None);
+
+        let nope = run("nope");
+        assert!(!nope.success);
+        assert_eq!(nope.message.as_deref(), Some("not today"));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

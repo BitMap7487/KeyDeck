@@ -15,6 +15,10 @@ A global keystroke launcher for Windows, in the spirit of Spotlight and PowerToy
 - Result list that grows the window downward, with `Up`/`Down` to select and `Enter` to run
 - `Enter` closes the launcher instantly and runs the plugin in the background; whatever it prints and returns is logged
 - Plugins are plain Node.js files, auto-loaded from a folder: no registration step. New and edited plugins are picked up the next time the launcher opens
+- System tray icon with Open KeyDeck, hotkey status, Open plugins folder, View logs and Quit. Left-click opens the launcher
+- After a plugin runs, a small notification in the bottom-right corner shows its output or why it failed, with a Copy button. It never takes focus, and plugins that return nothing stay quiet
+- If `Alt + Space` cannot be registered (another program owns it), the tray menu and a notification say so, and the log has the reason
+- Only one instance runs: starting KeyDeck again opens the launcher of the running one
 - Arguments after the trigger are passed to the plugin: `echo hello "big world"` runs `echo` with `["hello", "big world"]`
 
 ## Writing plugins
@@ -43,7 +47,7 @@ module.exports = {
 - **Loading:** every `.js`, `.cjs` and `.mjs` file is loaded (CommonJS and ES modules both work). Files starting with `.` or `_` are skipped, so `_helpers.js` is a safe place for shared code. A plugin that is broken or missing `trigger`/`execute` is reported in the launcher and the rest keep working.
 - **`trigger`** is what you type to run it. A trigger of two words like `docker restart` is matched as a whole, anything typed after it becomes `args`. `title` and `description` are shown in the result list.
 - **Arguments** are split on spaces, and quotes keep words together.
-- **Result:** `execute` returns `{ success, output }` (or just a value). For now it is only logged; `success: false` is logged as a failure. A thrown error is logged too.
+- **Result:** `execute` returns `{ success, output }` (or just a value). It is logged and shown in the notification; `success: false` or a thrown error is shown as a failure.
 - **Environment:** plugins run in the background with no window. `process.env.KEYDECK_PLUGINS_DIR` is set to the plugins folder.
 - **Logs:** Rust and plugin output is written to the terminal in `tauri dev`, and to `%LOCALAPPDATA%\com.keydeck.app\logs\KeyDeck.log`.
 - **Requires [Node.js](https://nodejs.org)** on your `PATH`. If it is missing, the launcher says so.
@@ -105,10 +109,10 @@ How to read it: the **Done** section is what exists today. Each release has a go
 
 **Sprint 1: Feedback and lifecycle**
 
-- [ ] **Must: System tray icon.** Open the launcher, open the plugins folder, view logs, and **Quit**. Without this the app cannot be exited cleanly.
-- [ ] **Must: Show plugin output and failures.** Surface `output` and errors as a toast near the tray or the launcher location, with a way to copy the text. This is the biggest usability gap: `Enter` currently gives zero feedback.
-- [ ] **Must: Hotkey conflict handling.** `Alt + Space` collides with the Windows system menu and other tools. If registration fails, say so in the tray and the log instead of failing silently.
-- [ ] **Must: Single instance.** A second launch focuses the running instance instead of starting a duplicate that fights over the hotkey.
+- [x] **Must: System tray icon.** Open the launcher, open the plugins folder, view logs, and **Quit**. Without this the app cannot be exited cleanly.
+- [x] **Must: Show plugin output and failures.** Surface `output` and errors as a toast near the tray or the launcher location, with a way to copy the text. This is the biggest usability gap: `Enter` currently gives zero feedback.
+- [x] **Must: Hotkey conflict handling.** `Alt + Space` collides with the Windows system menu and other tools. If registration fails, say so in the tray and the log instead of failing silently.
+- [x] **Must: Single instance.** A second launch focuses the running instance instead of starting a duplicate that fights over the hotkey.
 
 **Sprint 2: Configuration and first run**
 

@@ -1,0 +1,98 @@
+//! System tray icon and menu. This is how you quit KeyDeck, open its folders, and see whether the
+//! global hotkey is working.
+
+use std::path::Path;
+use std::process::Command;
+
+use log::warn;
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, Wry};
+
+use crate::plugins::Registry;
+
+const ID_OPEN: &str = "open";
+const ID_PLUGINS: &str = "plugins";
+const ID_LOGS: &str = "logs";
+const ID_QUIT: &str = "quit";
+
+/// The disabled menu line that says whether the hotkey is registered.
+pub struct HotkeyItem(MenuItem<Wry>);
+
+pub fn build(app: &AppHandle, hotkey_label: &str) -> tauri::Result<()> {
+    let open = MenuItemBuilder::with_id(ID_OPEN, "Open KeyDeck").build(app)?;
+    let hotkey = MenuItemBuilder::new(format!("Hotkey: {hotkey_label}")).enabled(false).build(app)?;
+    let plugins = MenuItemBuilder::with_id(ID_PLUGINS, "Open plugins folder").build(app)?;
+    let logs = MenuItemBuilder::with_id(ID_LOGS, "View logs").build(app)?;
+    let quit = MenuItemBuilder::with_id(ID_QUIT, "Quit KeyDeck").build(app)?;
+
+    let menu = MenuBuilder::new(app)
+        .item(&open)
+        .item(&hotkey)
+        .item(&PredefinedMenuItem::separator(app)?)
+        .item(&plugins)
+        .item(&logs)
+        .item(&PredefinedMenuItem::separator(app)?)
+        .item(&quit)
+        .build()?;
+
+    let mut builder = TrayIconBuilder::with_id("main")
+        .tooltip("KeyDeck")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            ID_OPEN => crate::open_launcher(app),
+            ID_PLUGINS => open_plugins_folder(app),
+            ID_LOGS => open_logs(app),
+            ID_QUIT => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                crate::open_launcher(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+
+    app.manage(HotkeyItem(hotkey));
+    Ok(())
+}
+
+/// Update the hotkey line of the menu, e.g. `Alt+Space` or `Alt+Space is in use by another app`.
+pub fn set_hotkey_text(app: &AppHandle, text: &str) {
+    if let Some(item) = app.try_state::<HotkeyItem>() {
+        let _ = item.0.set_text(text);
+    }
+}
+
+pub fn open_plugins_folder(app: &AppHandle) {
+    if let Some(registry) = app.try_state::<Registry>() {
+        let dir = registry.dir();
+        let _ = std::fs::create_dir_all(dir);
+        open_folder(dir);
+    }
+}
+
+pub fn open_logs(app: &AppHandle) {
+    match app.path().app_log_dir() {
+        Ok(dir) => {
+            let _ = std::fs::create_dir_all(&dir);
+            open_folder(&dir);
+        }
+        Err(err) => warn!("could not find the log folder: {err}"),
+    }
+}
+
+fn open_folder(path: &Path) {
+    if let Err(err) = Command::new("explorer").arg(path).spawn() {
+        warn!("could not open {}: {err}", path.display());
+    }
+}

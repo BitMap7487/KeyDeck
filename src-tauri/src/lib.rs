@@ -1,8 +1,11 @@
 mod plugins;
+mod toast;
+mod tray;
 
 use plugins::{Registry, SearchHit, Status};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow, WindowEvent};
-use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use toast::{Kind, Toast, ToastState};
 
 /// Emitted after the window is shown, so the frontend can focus its input.
 const SHOWN_EVENT: &str = "keydeck://shown";
@@ -23,6 +26,13 @@ fn toggle_launcher(app: &AppHandle) {
     if window.is_visible().unwrap_or(false) {
         hide_launcher(&window);
     } else {
+        show_launcher(&window);
+    }
+}
+
+/// Show the launcher (from the tray or a second launch of the app).
+pub(crate) fn open_launcher(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
         show_launcher(&window);
     }
 }
@@ -70,6 +80,7 @@ fn get_status(registry: State<'_, Registry>) -> Status {
 /// text from the input, so the plugin receives the arguments typed after its trigger.
 #[tauri::command]
 fn run_command(
+    app: AppHandle,
     window: WebviewWindow,
     registry: State<'_, Registry>,
     trigger: String,
@@ -78,7 +89,19 @@ fn run_command(
     hide_launcher(&window);
     match registry.resolve(&trigger, &query) {
         Some((plugin, args)) => {
-            registry.run(plugin, args);
+            registry.run(plugin, args, move |report| {
+                let toast = match (report.success, report.message) {
+                    (true, Some(body)) => Toast { kind: Kind::Success, title: report.title, body },
+                    (false, body) => Toast {
+                        kind: Kind::Error,
+                        title: format!("{} failed", report.title),
+                        body: body.unwrap_or_default(),
+                    },
+                    // Nothing to say: the plugin did its job quietly.
+                    (true, None) => return,
+                };
+                toast::show(&app, toast);
+            });
         }
         None => log::warn!("unknown command: {trigger}"),
     }
@@ -89,16 +112,42 @@ fn hide(window: WebviewWindow) {
     hide_launcher(&window);
 }
 
+/// Register the global hotkey and tell the user (tray, toast, log) if that is not possible,
+/// usually because another program already owns it.
+fn register_hotkey(app: &AppHandle, shortcut: Shortcut, label: &str) {
+    match app.global_shortcut().register(shortcut) {
+        Ok(()) => {
+            log::info!("registered global hotkey {label}");
+            tray::set_hotkey_text(app, &format!("Hotkey: {label}"));
+        }
+        Err(err) => {
+            log::error!("could not register global hotkey {label}: {err}");
+            tray::set_hotkey_text(app, &format!("Hotkey {label} unavailable (in use by another app)"));
+            toast::show(
+                app,
+                Toast {
+                    kind: Kind::Warning,
+                    title: format!("{label} hotkey unavailable"),
+                    body: format!(
+                        "Another program is using {label}, so KeyDeck cannot open with it.                          Use the tray icon to open KeyDeck, or close the other program and restart KeyDeck. ({err})"
+                    ),
+                },
+            );
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let toggle_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::Space);
 
     tauri::Builder::default()
+        // Must be the first plugin: a second launch focuses the running instance and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_launcher(app)))
         .plugin(tauri_plugin_log::Builder::new().level(log::LevelFilter::Info).build())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_shortcut(toggle_shortcut)
-                .expect("failed to register Alt+Space")
                 .with_handler(move |app, shortcut, event| {
                     // The handler fires on both press and release; only act on press.
                     if shortcut == &toggle_shortcut && event.state() == ShortcutState::Pressed {
@@ -107,13 +156,28 @@ pub fn run() {
                 })
                 .build(),
         )
-        .setup(|app| {
+        .setup(move |app| {
             let registry = Registry::new(plugins::default_plugins_dir());
             registry.init();
             app.manage(registry);
+            app.manage(ToastState::new());
+
+            let handle = app.handle();
+            toast::create_window(handle)?;
+            tray::build(handle, "Alt+Space")?;
+            register_hotkey(handle, toggle_shortcut, "Alt+Space");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![search, get_status, run_command, hide])
+        .invoke_handler(tauri::generate_handler![
+            search,
+            get_status,
+            run_command,
+            hide,
+            toast::get_toast,
+            toast::dismiss_toast,
+            toast::resize_toast,
+            toast::copy_text
+        ])
         .on_window_event(|window, event| {
             // Auto-hide when the user clicks away.
             if window.label() == "main" {
