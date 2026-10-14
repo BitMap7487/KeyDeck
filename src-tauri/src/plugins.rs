@@ -38,7 +38,7 @@ const SENTINEL: &str = "@@KEYDECK@@";
 const MAX_RESULTS: usize = 50;
 const MAX_PROBLEMS_SHOWN: usize = 3;
 const NODE_MISSING: &str =
-    "Node.js was not found. Install it from nodejs.org and restart KeyDeck to load plugins.";
+    "Node.js was not found. Install it from nodejs.org, then open the launcher and choose Check again.";
 
 #[derive(Debug, Clone)]
 pub struct Plugin {
