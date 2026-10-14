@@ -129,7 +129,7 @@ fn register_hotkey(app: &AppHandle, shortcut: Shortcut, label: &str) {
                     kind: Kind::Warning,
                     title: format!("{label} hotkey unavailable"),
                     body: format!(
-                        "Another program is using {label}, so KeyDeck cannot open with it.                          Use the tray icon to open KeyDeck, or close the other program and restart KeyDeck. ({err})"
+                        "Another program is using {label}, so KeyDeck cannot open with it. Use the tray icon to open KeyDeck, or close the other program and restart KeyDeck."
                     ),
                 },
             );
