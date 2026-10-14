@@ -64,7 +64,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             ID_CONFIG => open_config(),
             ID_RELOAD => crate::reload_config(app, true),
             ID_AUTOSTART => toggle_autostart(app),
-            ID_QUIT => app.exit(0),
+            ID_QUIT => quit_app(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -110,6 +110,20 @@ pub fn open_logs(app: &AppHandle) {
         }
         Err(err) => warn!("could not find the log folder: {err}"),
     }
+}
+
+/// Quit by destroying the windows first. Exiting while the webviews are still alive makes
+/// WebView2 print "Failed to unregister class Chrome_WidgetWin_0" on the way out; once the last
+/// window is gone the app exits by itself. The timer is only a safety net.
+fn quit_app(app: &AppHandle) {
+    for (_, window) in app.webview_windows() {
+        let _ = window.destroy();
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        app.exit(0);
+    });
 }
 
 /// Flip "Launch at login" in the Windows startup registry, and make the check mark show what
