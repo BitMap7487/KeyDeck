@@ -6,7 +6,9 @@ mod tray;
 use std::sync::Mutex;
 
 use plugins::{Registry, SearchHit, Status};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent,
+};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use toast::{Kind, Toast, ToastState};
 
@@ -40,8 +42,44 @@ pub(crate) fn open_launcher(app: &AppHandle) {
     }
 }
 
+/// Index of the rectangle (x, y, width, height) that contains the point, if any.
+fn rect_containing(rects: &[(i32, i32, u32, u32)], x: f64, y: f64) -> Option<usize> {
+    rects.iter().position(|&(rx, ry, w, h)| {
+        x >= f64::from(rx) && x < f64::from(rx) + f64::from(w) && y >= f64::from(ry) && y < f64::from(ry) + f64::from(h)
+    })
+}
+
+/// Center the launcher on the monitor that has the mouse cursor (the primary one if that cannot
+/// be told), using that monitor's own scale factor so it is the same size on every screen.
+fn place_launcher(window: &WebviewWindow) {
+    let monitors = window.available_monitors().unwrap_or_default();
+    let rects: Vec<_> = monitors
+        .iter()
+        .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+        .collect();
+    let under_cursor = window
+        .cursor_position()
+        .ok()
+        .and_then(|c| rect_containing(&rects, c.x, c.y))
+        .map(|i| monitors[i].clone());
+    let Some(monitor) = under_cursor.or_else(|| window.primary_monitor().ok().flatten()) else {
+        let _ = window.center();
+        return;
+    };
+
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let width = (WIDTH * scale).round() as i32;
+    let height = (COMPACT_HEIGHT * scale).round() as i32;
+    let x = area.position.x + (area.size.width as i32 - width) / 2;
+    let y = area.position.y + (area.size.height as i32 - height) / 2;
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+    // Size after moving, so the scale factor of the new monitor applies.
+    let _ = window.set_size(LogicalSize::new(WIDTH, COMPACT_HEIGHT));
+}
+
 fn show_launcher(window: &WebviewWindow) {
-    let _ = window.center();
+    place_launcher(window);
     let _ = window.show();
     let _ = window.set_focus();
     // Webview focus can lag behind native window focus; tell React to focus the <input>.
@@ -313,4 +351,20 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running KeyDeck");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rect_containing;
+
+    #[test]
+    fn cursor_picks_the_monitor_it_is_on() {
+        // A 1920x1080 primary with a second monitor to its left, and one above it.
+        let rects = [(0, 0, 1920, 1080), (-1280, 0, 1280, 1024), (0, -1080, 1920, 1080)];
+        assert_eq!(rect_containing(&rects, 100.0, 100.0), Some(0));
+        assert_eq!(rect_containing(&rects, -10.0, 500.0), Some(1));
+        assert_eq!(rect_containing(&rects, 500.0, -1.0), Some(2));
+        assert_eq!(rect_containing(&rects, 1920.0, 0.0), None, "right edge is outside");
+        assert_eq!(rect_containing(&[], 0.0, 0.0), None);
+    }
 }
