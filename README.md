@@ -18,6 +18,7 @@ A global keystroke launcher for Windows, in the spirit of Spotlight and PowerToy
 - System tray icon with Open KeyDeck, hotkey status, Open plugins folder, View logs and Quit. Left-click opens the launcher
 - After a plugin runs, a small notification in the bottom-right corner shows its output or why it failed, with a Copy button. It never takes focus, and plugins that return nothing stay quiet
 - If `Alt + Space` cannot be registered (another program owns it), the tray menu and a notification say so, and the log has the reason
+- Settings live in `%APPDATA%\KeyDeck\config.json`, created on first start. `hotkey` rebinds the shortcut (for example `"Ctrl+Shift+K"`); the tray has Open config file and Reload config
 - Only one instance runs: starting KeyDeck again opens the launcher of the running one
 - Arguments after the trigger are passed to the plugin: `echo hello "big world"` runs `echo` with `["hello", "big world"]`
 
@@ -52,6 +53,19 @@ module.exports = {
 - **Logs:** Rust and plugin output is written to the terminal in `tauri dev`, and to `%LOCALAPPDATA%\com.keydeck.app\logs\KeyDeck.log`.
 - **Requires [Node.js](https://nodejs.org)** on your `PATH`. If it is missing, the launcher says so.
 - The starter `docker restart` plugin restarts **every running container** on your machine.
+
+## Configuration
+
+`%APPDATA%\KeyDeck\config.json` is created with the defaults the first time KeyDeck starts (set `KEYDECK_CONFIG` to use another path). Every key is optional.
+
+```json
+{
+  "hotkey": "Alt+Space"
+}
+```
+
+- **`hotkey`:** the global shortcut that opens the launcher, such as `Alt+Space` or `Ctrl+Shift+K`. It needs at least one modifier. An invalid value falls back to `Alt+Space` and says so.
+- Use **Reload config** in the tray menu to apply changes without restarting. A broken file never stops KeyDeck from starting; it falls back to the defaults and shows what is wrong.
 
 ## Getting started
 
@@ -116,7 +130,7 @@ How to read it: the **Done** section is what exists today. Each release has a go
 
 **Sprint 2: Configuration and first run**
 
-- [ ] **Must: Config file with a rebindable hotkey.** A plain `config.json` in `%APPDATA%\KeyDeck` is enough. A GUI comes later.
+- [x] **Must: Config file with a rebindable hotkey.** A plain `config.json` in `%APPDATA%\KeyDeck` is enough. A GUI comes later.
 - [ ] **Must: Launch at login,** toggled from the tray.
 - [ ] **Must: Clear first-run and missing-Node experience.** If Node.js is not found, the launcher shows how to fix it, rather than only logging.
 - [ ] **Should: Hot reload of plugins.** Watch the plugins folder instead of re-scanning on every open. Not needed for correctness, but it makes writing plugins much nicer.

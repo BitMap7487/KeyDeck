@@ -13,16 +13,20 @@ use crate::plugins::Registry;
 
 const ID_OPEN: &str = "open";
 const ID_PLUGINS: &str = "plugins";
+const ID_CONFIG: &str = "config";
+const ID_RELOAD: &str = "reload";
 const ID_LOGS: &str = "logs";
 const ID_QUIT: &str = "quit";
 
 /// The disabled menu line that says whether the hotkey is registered.
 pub struct HotkeyItem(MenuItem<Wry>);
 
-pub fn build(app: &AppHandle, hotkey_label: &str) -> tauri::Result<()> {
+pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItemBuilder::with_id(ID_OPEN, "Open KeyDeck").build(app)?;
-    let hotkey = MenuItemBuilder::new(format!("Hotkey: {hotkey_label}")).enabled(false).build(app)?;
+    let hotkey = MenuItemBuilder::new("Hotkey: …").enabled(false).build(app)?;
     let plugins = MenuItemBuilder::with_id(ID_PLUGINS, "Open plugins folder").build(app)?;
+    let config = MenuItemBuilder::with_id(ID_CONFIG, "Open config file").build(app)?;
+    let reload = MenuItemBuilder::with_id(ID_RELOAD, "Reload config").build(app)?;
     let logs = MenuItemBuilder::with_id(ID_LOGS, "View logs").build(app)?;
     let quit = MenuItemBuilder::with_id(ID_QUIT, "Quit KeyDeck").build(app)?;
 
@@ -32,6 +36,8 @@ pub fn build(app: &AppHandle, hotkey_label: &str) -> tauri::Result<()> {
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&plugins)
         .item(&logs)
+        .item(&config)
+        .item(&reload)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&quit)
         .build()?;
@@ -44,6 +50,8 @@ pub fn build(app: &AppHandle, hotkey_label: &str) -> tauri::Result<()> {
             ID_OPEN => crate::open_launcher(app),
             ID_PLUGINS => open_plugins_folder(app),
             ID_LOGS => open_logs(app),
+            ID_CONFIG => open_config(),
+            ID_RELOAD => crate::reload_config(app, true),
             ID_QUIT => app.exit(0),
             _ => {}
         })
@@ -88,6 +96,14 @@ pub fn open_logs(app: &AppHandle) {
             open_folder(&dir);
         }
         Err(err) => warn!("could not find the log folder: {err}"),
+    }
+}
+
+/// Open config.json in Notepad (it is created at startup, so it always exists).
+fn open_config() {
+    let path = crate::config::config_path();
+    if let Err(err) = Command::new("notepad").arg(&path).spawn() {
+        warn!("could not open {}: {err}", path.display());
     }
 }
 

@@ -1,10 +1,13 @@
+mod config;
 mod plugins;
 mod toast;
 mod tray;
 
+use std::sync::Mutex;
+
 use plugins::{Registry, SearchHit, Status};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow, WindowEvent};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use toast::{Kind, Toast, ToastState};
 
 /// Emitted after the window is shown, so the frontend can focus its input.
@@ -112,13 +115,20 @@ fn hide(window: WebviewWindow) {
     hide_launcher(&window);
 }
 
+/// The shortcut that is currently registered, so it can be swapped when the config changes.
+struct ActiveHotkey(Mutex<Option<Shortcut>>);
+
 /// Register the global hotkey and tell the user (tray, toast, log) if that is not possible,
-/// usually because another program already owns it.
-fn register_hotkey(app: &AppHandle, shortcut: Shortcut, label: &str) {
+/// usually because another program already owns it. Returns whether it is registered.
+fn register_hotkey(app: &AppHandle, shortcut: Shortcut, label: &str) -> bool {
     match app.global_shortcut().register(shortcut) {
         Ok(()) => {
             log::info!("registered global hotkey {label}");
             tray::set_hotkey_text(app, &format!("Hotkey: {label}"));
+            if let Some(active) = app.try_state::<ActiveHotkey>() {
+                *active.0.lock().unwrap() = Some(shortcut);
+            }
+            true
         }
         Err(err) => {
             log::error!("could not register global hotkey {label}: {err}");
@@ -129,18 +139,68 @@ fn register_hotkey(app: &AppHandle, shortcut: Shortcut, label: &str) {
                     kind: Kind::Warning,
                     title: format!("{label} hotkey unavailable"),
                     body: format!(
-                        "Another program is using {label}, so KeyDeck cannot open with it. Use the tray icon to open KeyDeck, or close the other program and restart KeyDeck."
+                        "Another program is using {label}, so KeyDeck cannot open with it. Use the tray icon to open KeyDeck, choose another hotkey in config.json, or close the other program and reload the config."
                     ),
                 },
             );
+            false
         }
+    }
+}
+
+/// Swap the registered hotkey for the configured one. An invalid hotkey falls back to the default.
+fn apply_hotkey(app: &AppHandle, text: &str) -> bool {
+    if let Some(active) = app.try_state::<ActiveHotkey>() {
+        if let Some(old) = active.0.lock().unwrap().take() {
+            let _ = app.global_shortcut().unregister(old);
+        }
+    }
+
+    match config::parse_hotkey(text) {
+        Ok(shortcut) => register_hotkey(app, shortcut, text.trim()),
+        Err(reason) => {
+            log::error!("invalid hotkey {text:?} in config: {reason}");
+            toast::show(
+                app,
+                Toast {
+                    kind: Kind::Warning,
+                    title: "Invalid hotkey in config.json".into(),
+                    body: format!(
+                        "\"{text}\": {reason}. Using {} instead. Examples: Alt+Space, Ctrl+Shift+K.",
+                        config::DEFAULT_HOTKEY
+                    ),
+                },
+            );
+            let fallback = config::parse_hotkey(config::DEFAULT_HOTKEY).expect("default hotkey is valid");
+            register_hotkey(app, fallback, config::DEFAULT_HOTKEY);
+            false
+        }
+    }
+}
+
+/// Read config.json and apply it. When announce is set, a toast confirms a clean reload.
+pub(crate) fn reload_config(app: &AppHandle, announce: bool) {
+    let loaded = config::load(&config::config_path());
+    let mut clean = loaded.warning.is_none();
+    if let Some(warning) = loaded.warning {
+        log::warn!("{warning}");
+        toast::show(app, Toast { kind: Kind::Warning, title: "Config problem".into(), body: warning });
+    }
+    clean &= apply_hotkey(app, &loaded.config.hotkey);
+    if announce && clean {
+        toast::show(
+            app,
+            Toast {
+                kind: Kind::Success,
+                title: "Config reloaded".into(),
+                body: format!("Hotkey: {}", loaded.config.hotkey.trim()),
+            },
+        );
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let toggle_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::Space);
-
     tauri::Builder::default()
         // Must be the first plugin: a second launch focuses the running instance and exits.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_launcher(app)))
@@ -148,24 +208,26 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |app, shortcut, event| {
-                    // The handler fires on both press and release; only act on press.
-                    if shortcut == &toggle_shortcut && event.state() == ShortcutState::Pressed {
+                .with_handler(|app, _shortcut, event| {
+                    // The handler fires on both press and release; only act on press. The
+                    // launcher toggle is the only shortcut that is ever registered.
+                    if event.state() == ShortcutState::Pressed {
                         toggle_launcher(app);
                     }
                 })
                 .build(),
         )
-        .setup(move |app| {
+        .setup(|app| {
             let registry = Registry::new(plugins::default_plugins_dir());
             registry.init();
             app.manage(registry);
             app.manage(ToastState::new());
+            app.manage(ActiveHotkey(Mutex::new(None)));
 
             let handle = app.handle();
             toast::create_window(handle)?;
-            tray::build(handle, "Alt+Space")?;
-            register_hotkey(handle, toggle_shortcut, "Alt+Space");
+            tray::build(handle)?;
+            reload_config(handle, false);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
