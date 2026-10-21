@@ -376,6 +376,7 @@ fn apply_hotkey(app: &AppHandle, text: &str) -> bool {
 pub(crate) fn reload_config(app: &AppHandle, announce: bool) {
     let loaded = config::load(&config::config_path());
     let (aliases, alias_problems) = config::alias_map(&loaded.config);
+    let alias_count = aliases.len();
     if let Some(store) = app.try_state::<Aliases>() {
         *store.0.write().unwrap() = aliases;
     }
@@ -398,7 +399,12 @@ pub(crate) fn reload_config(app: &AppHandle, announce: bool) {
             Toast {
                 kind: Kind::Success,
                 title: "Config reloaded".into(),
-                body: format!("Hotkey: {}", loaded.config.hotkey.trim()),
+                body: format!(
+                    "Hotkey: {}
+{alias_count} {}",
+                    loaded.config.hotkey.trim(),
+                    if alias_count == 1 { "alias" } else { "aliases" }
+                ),
             },
         );
     }
