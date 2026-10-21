@@ -58,6 +58,16 @@ pub fn expand_alias(aliases: &HashMap<String, String>, query: &str) -> String {
     }
 }
 
+/// The text after the first `n` words of the query, exactly as typed (quotes are kept), for
+/// commands that take free text such as `alias dr docker restart`.
+pub fn text_after_words(query: &str, n: usize) -> &str {
+    let mut rest = strip_command_prefix(query);
+    for _ in 0..n {
+        rest = rest.trim_start().split_once(char::is_whitespace).map_or("", |(_, tail)| tail);
+    }
+    rest.trim()
+}
+
 /// Split a query into the part that names the command and the arguments after it. A command of
 /// N words takes the first N words of the query, so `echo hello world` runs `echo` with
 /// `["hello", "world"]` while `dckr rstrt` is still matched as a whole against `docker restart`.
@@ -116,6 +126,15 @@ mod tests {
         assert_eq!(expand_alias(&aliases, "drive"), "drive");
         assert_eq!(expand_alias(&aliases, ""), "");
         assert_eq!(expand_alias(&HashMap::new(), "dr web"), "dr web");
+    }
+
+    #[test]
+    fn text_after_words_keeps_the_rest_as_typed() {
+        assert_eq!(text_after_words("alias dr docker restart", 2), "docker restart");
+        assert_eq!(text_after_words("> alias   say  echo \"hi  there\" ", 2), "echo \"hi  there\"");
+        assert_eq!(text_after_words("alias dr", 2), "");
+        assert_eq!(text_after_words("alias", 2), "");
+        assert_eq!(text_after_words("alias dr x", 0), "alias dr x");
     }
 
     #[test]

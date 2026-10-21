@@ -25,22 +25,73 @@ impl Default for Config {
     }
 }
 
-/// The usable aliases (names lowercased, so they match however you type them) and a message for
-/// each one that was left out.
+/// A usable alias: the name lowercased (so it matches however you type it) and the trimmed
+/// command, or why it cannot be used.
+fn check_alias(name: &str, command: &str) -> Result<(String, String), String> {
+    let (key, command) = (name.trim().to_lowercase(), command.trim());
+    if key.is_empty() || key.contains(char::is_whitespace) || key.starts_with('>') {
+        Err(format!("Alias \"{name}\" is ignored: a name must be a single word."))
+    } else if command.is_empty() {
+        Err(format!("Alias \"{name}\" is ignored: it has no command."))
+    } else {
+        Ok((key, command.to_string()))
+    }
+}
+
+/// The usable aliases and a message for each one that was left out.
 pub fn alias_map(config: &Config) -> (HashMap<String, String>, Vec<String>) {
     let mut map = HashMap::new();
     let mut problems = Vec::new();
     for (name, command) in &config.aliases {
-        let (key, command) = (name.trim().to_lowercase(), command.trim());
-        if key.is_empty() || key.contains(char::is_whitespace) || key.starts_with('>') {
-            problems.push(format!("Alias \"{name}\" is ignored: a name must be a single word."));
-        } else if command.is_empty() {
-            problems.push(format!("Alias \"{name}\" is ignored: it has no command."));
-        } else {
-            map.insert(key, command.to_string());
+        match check_alias(name, command) {
+            Ok((key, command)) => {
+                map.insert(key, command);
+            }
+            Err(problem) => problems.push(problem),
         }
     }
     (map, problems)
+}
+
+/// Add or change one alias in the config file, keeping everything else in it. Returns the
+/// command the alias had before, if it existed. The file is only touched if it is valid JSON, so
+/// a typo you are in the middle of fixing is never overwritten.
+pub fn set_alias(path: &Path, name: &str, command: &str) -> Result<Option<String>, String> {
+    let (key, command) = check_alias(name, command).map_err(|e| e.replace(" is ignored", " cannot be added"))?;
+
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
+        Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
+    };
+    let mut root: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|err| format!("{} is not valid JSON ({err}). Fix it first.", path.display()))?;
+    let aliases = root
+        .as_object_mut()
+        .ok_or_else(|| format!("{} must contain a JSON object.", path.display()))?
+        .entry("aliases")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "\"aliases\" in config.json must be an object.".to_string())?;
+
+    // An existing alias may be spelled with other capitals; replace it rather than add a twin.
+    let existing: Vec<String> = aliases.keys().filter(|k| k.trim().to_lowercase() == key).cloned().collect();
+    let mut previous = None;
+    for old in existing {
+        previous = aliases.remove(&old).and_then(|v| v.as_str().map(str::to_string));
+    }
+    aliases.insert(key, serde_json::Value::String(command));
+
+    let mut out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    out.push('\n');
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, out)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|err| format!("Could not save {}: {err}", path.display()))?;
+    Ok(previous)
 }
 
 /// A config plus anything the user should be told about it.
@@ -169,6 +220,45 @@ mod tests {
         assert_eq!(map.len(), 2);
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(alias_map(&Config::default()).0.is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn set_alias_adds_and_updates_and_keeps_the_rest_of_the_file() {
+        let path = temp_file("setalias");
+        // No file yet: it is created.
+        assert_eq!(set_alias(&path, "DR", " docker restart ").unwrap(), None);
+        assert_eq!(load(&path).config.aliases.get("dr").map(String::as_str), Some("docker restart"));
+
+        // Other settings and other aliases survive, and unknown keys are not dropped.
+        std::fs::write(&path, r#"{ "hotkey": "Ctrl+K", "future": [1, 2], "aliases": { "g": "search github", "Dr": "old" } }"#).unwrap();
+        assert_eq!(set_alias(&path, "dr", "docker restart web").unwrap(), Some("old".to_string()));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"future\""), "{text}");
+        let config = load(&path).config;
+        assert_eq!(config.hotkey, "Ctrl+K");
+        assert_eq!(config.aliases.len(), 2, "no twin for Dr/dr: {:?}", config.aliases);
+        assert_eq!(config.aliases["dr"], "docker restart web");
+        assert_eq!(config.aliases["g"], "search github");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn set_alias_refuses_bad_input_and_broken_files_without_touching_them() {
+        let path = temp_file("setalias-bad");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ half typed").unwrap();
+        assert!(set_alias(&path, "dr", "docker restart").unwrap_err().contains("not valid JSON"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ half typed");
+
+        std::fs::write(&path, "{}").unwrap();
+        assert!(set_alias(&path, "two words", "x").is_err());
+        assert!(set_alias(&path, "", "x").is_err());
+        assert!(set_alias(&path, "dr", "   ").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+
+        std::fs::write(&path, r#"{ "aliases": 5 }"#).unwrap();
+        assert!(set_alias(&path, "dr", "x").unwrap_err().contains("must be an object"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

@@ -5,15 +5,20 @@
 use tauri::AppHandle;
 
 use crate::catalog::{Candidate, Kind};
+use crate::config;
+use crate::query::{strip_command_prefix, text_after_words, tokenize};
+use crate::toast::{self, Kind as ToastKind, Toast};
 use crate::tray;
 
 pub const ID_PREFIX: &str = "builtin:";
+const ALIAS_USAGE: &str = "alias <name> <command>, e.g. alias dr docker restart";
 /// Far above any match score or frecency boost, so these always come first.
 const BIAS: i32 = 10_000;
 
 /// (name, title, description, words the command is found by)
 const COMMANDS: &[(&str, &str, &str, &str)] = &[
-    ("config", "KeyDeck: Open config file", "Hotkey and aliases, in Notepad", "config configuration settings preferences options hotkey aliases open file"),
+    ("alias", "KeyDeck: Add alias", ALIAS_USAGE, "alias aliases shortcut shortcuts create add new"),
+    ("config", "KeyDeck: Open config file", "Hotkey and aliases, in Notepad", "config configuration settings preferences options hotkey open file"),
     ("reload", "KeyDeck: Reload config", "Apply changes made to config.json", "reload refresh apply config configuration settings"),
     ("plugins", "KeyDeck: Open plugins folder", "Where your plugins live", "plugins plugin folder directory open scripts"),
     ("logs", "KeyDeck: View logs", "Open the log folder", "logs log view open debug folder"),
@@ -21,27 +26,73 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("quit", "KeyDeck: Quit", "Exit KeyDeck completely", "quit exit close stop shutdown"),
 ];
 
-pub fn candidates() -> Vec<Candidate> {
+/// The commands, for the query being typed: the alias command previews what it would add.
+pub fn candidates(query: &str) -> Vec<Candidate> {
     COMMANDS
         .iter()
-        .map(|(name, title, description, words)| Candidate {
-            id: format!("{ID_PREFIX}{name}"),
-            kind: Kind::Builtin,
-            title: title.to_string(),
-            description: description.to_string(),
-            label: "keydeck".to_string(),
-            // Every command also answers to "keydeck".
-            haystack: format!("keydeck {words}"),
-            command_words: 0,
-            bias: BIAS,
-            strict: true,
+        .map(|(name, title, description, words)| {
+            let description = match (*name, parse_alias(query)) {
+                ("alias", Some((alias, command))) => format!("Add alias {alias} \u{2192} {command}"),
+                _ => description.to_string(),
+            };
+            Candidate {
+                id: format!("{ID_PREFIX}{name}"),
+                kind: Kind::Builtin,
+                title: title.to_string(),
+                description,
+                label: "keydeck".to_string(),
+                // Every command also answers to "keydeck".
+                haystack: format!("keydeck {words}"),
+                // `alias` takes the rest of the line; the others take nothing.
+                command_words: usize::from(*name == "alias"),
+                bias: BIAS,
+                strict: true,
+            }
         })
         .collect()
 }
 
-/// Run the built-in command called `name` (the part of its id after `builtin:`).
-pub fn run(app: &AppHandle, name: &str) {
+/// The name and command from `alias <name> <command...>`, if the query has both.
+fn parse_alias(query: &str) -> Option<(String, String)> {
+    let name = tokenize(strip_command_prefix(query)).into_iter().nth(1)?;
+    let command = text_after_words(query, 2);
+    (!command.is_empty()).then(|| (name.to_lowercase(), command.to_string()))
+}
+
+fn add_alias(app: &AppHandle, query: &str) {
+    let Some((name, command)) = parse_alias(query) else {
+        toast::show(
+            app,
+            Toast { kind: ToastKind::Warning, title: "Add an alias".into(), body: ALIAS_USAGE.into() },
+        );
+        return;
+    };
+
+    match config::set_alias(&config::config_path(), &name, &command) {
+        Ok(previous) => {
+            // Apply it right away; this also reports anything else wrong in the file.
+            crate::reload_config(app, false);
+            let (title, body) = match previous {
+                Some(old) => ("Alias updated", format!("{name} \u{2192} {command}\nwas: {old}")),
+                None => ("Alias added", format!("{name} \u{2192} {command}")),
+            };
+            toast::show(app, Toast { kind: ToastKind::Success, title: title.into(), body });
+        }
+        Err(message) => {
+            log::warn!("{message}");
+            toast::show(
+                app,
+                Toast { kind: ToastKind::Error, title: "Could not add alias".into(), body: message },
+            );
+        }
+    }
+}
+
+/// Run the built-in command called `name` (the part of its id after `builtin:`). `query` is what
+/// was typed, for commands that take text.
+pub fn run(app: &AppHandle, name: &str, query: &str) {
     match name {
+        "alias" => add_alias(app, query),
         "config" => tray::open_config(),
         "reload" => crate::reload_config(app, true),
         "plugins" => tray::open_plugins_folder(app),
@@ -59,13 +110,13 @@ mod tests {
     use crate::state::State;
 
     fn ids(query: &str) -> Vec<String> {
-        let all = candidates();
+        let all = candidates(query);
         rank(all.iter(), query, &State::default(), 0).into_iter().map(|h| h.id).collect()
     }
 
     #[test]
     fn every_command_has_a_handler_name_and_a_unique_id() {
-        let all = candidates();
+        let all = candidates("");
         let mut seen = std::collections::HashSet::new();
         for c in &all {
             assert!(seen.insert(c.id.clone()), "duplicate {}", c.id);
@@ -83,6 +134,26 @@ mod tests {
         assert_eq!(ids("open plugins"), ["builtin:plugins"]);
         // A whole-word match beats a word start: "log" is "logs" before it is "login".
         assert_eq!(ids("log"), ["builtin:logs", "builtin:autostart"]);
+    }
+
+    #[test]
+    fn the_alias_command_takes_the_rest_of_the_line_and_previews_it() {
+        assert_eq!(ids("alias"), ["builtin:alias"]);
+        assert_eq!(ids("alias dr docker restart"), ["builtin:alias"]);
+        assert_eq!(ids("> alias g search github"), ["builtin:alias"]);
+        // Other commands are not dragged in by the extra words.
+        assert!(ids("alias dr config").iter().all(|id| id == "builtin:alias"));
+
+        assert_eq!(parse_alias("alias DR docker restart"), Some(("dr".into(), "docker restart".into())));
+        assert_eq!(parse_alias("alias say echo \"hi there\""), Some(("say".into(), "echo \"hi there\"".into())));
+        assert_eq!(parse_alias("alias dr"), None);
+        assert_eq!(parse_alias("alias"), None);
+
+        let preview = candidates("alias dr docker restart");
+        let alias = preview.iter().find(|c| c.id == "builtin:alias").unwrap();
+        assert!(alias.description.contains("dr") && alias.description.contains("docker restart"));
+        let usage = candidates("alias");
+        assert_eq!(usage.iter().find(|c| c.id == "builtin:alias").unwrap().description, ALIAS_USAGE);
     }
 
     #[test]

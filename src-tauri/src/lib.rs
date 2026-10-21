@@ -178,7 +178,7 @@ fn search(
 
     let query = aliases.expand(&query);
     let plugins = registry.candidates();
-    let builtins = builtin::candidates();
+    let builtins = builtin::candidates(&query);
     let apps = apps.entries();
     let usage = store.lock();
     let candidates = plugins
@@ -230,7 +230,7 @@ fn run_command(
 
     // KeyDeck's own commands are not remembered, so `!!` can never repeat "quit".
     if let Some(name) = id.strip_prefix(builtin::ID_PREFIX) {
-        builtin::run(&app, name);
+        builtin::run(&app, name, &query);
         return;
     }
 
