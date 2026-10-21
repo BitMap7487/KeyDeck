@@ -163,20 +163,24 @@ fn watch_plugins(app: &AppHandle) {
     });
 }
 
-#[tauri::command]
-fn search(
-    registry: State<'_, Registry>,
-    apps: State<'_, AppIndex>,
-    store: State<'_, Store>,
-    aliases: State<'_, Aliases>,
-    query: String,
+/// Everything that matches what was typed, best first.
+fn search_all(
+    registry: &Registry,
+    apps: &AppIndex,
+    store: &Store,
+    aliases: &Aliases,
+    query: &str,
 ) -> Vec<SearchHit> {
     // `!!` offers to repeat the last command.
-    if query::strip_command_prefix(&query) == "!!" {
+    if query::strip_command_prefix(query) == "!!" {
         return store.lock().last_command().map(rerun_hit).into_iter().collect();
     }
+    // `aliases` lists your aliases.
+    if let Some(rows) = builtin::alias_hits(query, &aliases.0.read().unwrap()) {
+        return rows;
+    }
 
-    let query = aliases.expand(&query);
+    let query = aliases.expand(query);
     let plugins = registry.candidates();
     let builtins = builtin::candidates(&query, &aliases.0.read().unwrap());
     let apps = apps.entries();
@@ -186,6 +190,17 @@ fn search(
         .chain(builtins.iter())
         .chain(apps.iter().map(|entry| &entry.candidate));
     catalog::rank(candidates, &query, &usage, state::unix_now())
+}
+
+#[tauri::command]
+fn search(
+    registry: State<'_, Registry>,
+    apps: State<'_, AppIndex>,
+    store: State<'_, Store>,
+    aliases: State<'_, Aliases>,
+    query: String,
+) -> Vec<SearchHit> {
+    search_all(&registry, &apps, &store, &aliases, &query)
 }
 
 /// Id of the "run the last command" result.
@@ -227,6 +242,23 @@ fn run_command(
     query: String,
 ) {
     hide_launcher(&window);
+
+    // A row of the `aliases` list runs what the alias stands for, as if its name had been typed.
+    if id == builtin::NO_ALIASES_ID {
+        return;
+    }
+    let (id, query) = if let Some(name) = id.strip_prefix(builtin::ALIAS_ROW_PREFIX) {
+        match search_all(&registry, &apps, &store, &aliases, name).into_iter().next() {
+            Some(hit) => (hit.id, name.to_string()),
+            None => {
+                let body = format!("The alias {name} does not match anything you can run.");
+                toast::show(&app, Toast { kind: Kind::Warning, title: "Alias does nothing".into(), body });
+                return;
+            }
+        }
+    } else {
+        (id, query)
+    };
 
     // KeyDeck's own commands are not remembered, so `!!` can never repeat "quit".
     if let Some(name) = id.strip_prefix(builtin::ID_PREFIX) {

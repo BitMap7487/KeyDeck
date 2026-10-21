@@ -2,7 +2,7 @@
 export type Hit = {
   /** Stable identity, e.g. `plugin:echo` or `app:visual studio code`. */
   id: string
-  kind: 'plugin' | 'app' | 'exe' | 'builtin' | 'history'
+  kind: 'plugin' | 'app' | 'exe' | 'builtin' | 'history' | 'alias'
   title: string
   description: string
   /** A plugin's trigger; empty for apps and programs. */

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use tauri::AppHandle;
 
-use crate::catalog::{Candidate, Kind};
+use crate::catalog::{Candidate, Kind, SearchHit};
 use crate::config;
 use crate::query::{strip_command_prefix, text_after_words, tokenize};
 use crate::toast::{self, Kind as ToastKind, Toast};
@@ -71,6 +71,55 @@ fn parse_alias(query: &str) -> Option<(String, String)> {
     let name = tokenize(strip_command_prefix(query)).into_iter().nth(1)?;
     let command = text_after_words(query, 2);
     (!command.is_empty()).then(|| (name.to_lowercase(), command.to_string()))
+}
+
+/// Prefix of the ids of the rows listed by `aliases`.
+pub const ALIAS_ROW_PREFIX: &str = "alias:";
+/// The row shown by `aliases` when there are none. Choosing it does nothing.
+pub const NO_ALIASES_ID: &str = "alias-none";
+
+/// The rows for the `aliases` command: one per alias, which runs what the alias stands for. Any
+/// words after `aliases` narrow the list. `None` if the query is not the `aliases` command.
+pub fn alias_hits(query: &str, aliases: &HashMap<String, String>) -> Option<Vec<SearchHit>> {
+    let words: Vec<String> = tokenize(strip_command_prefix(query)).iter().map(|w| w.to_lowercase()).collect();
+    let (first, filter) = words.split_first()?;
+    if first != "aliases" {
+        return None;
+    }
+
+    let mut rows: Vec<(&String, &String)> = aliases
+        .iter()
+        .filter(|(name, command)| {
+            filter.iter().all(|f| name.contains(f.as_str()) || command.to_lowercase().contains(f.as_str()))
+        })
+        .collect();
+    rows.sort();
+
+    if rows.is_empty() {
+        let (title, description) = if aliases.is_empty() {
+            ("No aliases yet", "Add one with: alias dr docker restart")
+        } else {
+            ("No alias matches", "Type aliases alone to see all of them")
+        };
+        return Some(vec![SearchHit {
+            id: NO_ALIASES_ID.to_string(),
+            kind: Kind::Alias,
+            title: title.to_string(),
+            description: description.to_string(),
+            label: "alias".to_string(),
+        }]);
+    }
+    Some(
+        rows.into_iter()
+            .map(|(name, command)| SearchHit {
+                id: format!("{ALIAS_ROW_PREFIX}{name}"),
+                kind: Kind::Alias,
+                title: format!("{name} \u{2192} {command}"),
+                description: "Alias. Press Enter to run it".to_string(),
+                label: "alias".to_string(),
+            })
+            .collect(),
+    )
 }
 
 /// The alias name from `unalias <name>` (also `remove alias <name>`, `delete <name>`).
@@ -245,6 +294,35 @@ mod tests {
         assert!(describe("unalias dr").contains("docker restart"));
         assert!(describe("unalias nope").contains("no alias called nope"));
         assert_eq!(describe("unalias"), UNALIAS_USAGE);
+    }
+
+    #[test]
+    fn aliases_lists_them_and_narrows_by_name_or_command() {
+        let aliases = HashMap::from([
+            ("dr".to_string(), "docker restart".to_string()),
+            ("np".to_string(), "notepad".to_string()),
+            ("g".to_string(), "search github".to_string()),
+        ]);
+        let titles = |query: &str| -> Vec<String> {
+            alias_hits(query, &aliases).unwrap().into_iter().map(|h| h.title).collect()
+        };
+        assert_eq!(titles("aliases"), ["dr \u{2192} docker restart", "g \u{2192} search github", "np \u{2192} notepad"]);
+        assert_eq!(titles("> ALIASES np"), ["np \u{2192} notepad"]);
+        assert_eq!(titles("aliases docker"), ["dr \u{2192} docker restart"]);
+
+        let hits = alias_hits("aliases", &aliases).unwrap();
+        assert_eq!(hits[0].id, "alias:dr");
+        assert!(hits.iter().all(|h| h.kind == Kind::Alias));
+
+        // Nothing to show: one row that explains, and that does nothing when chosen.
+        assert_eq!(alias_hits("aliases zzz", &aliases).unwrap()[0].id, NO_ALIASES_ID);
+        let none = alias_hits("aliases", &HashMap::new()).unwrap();
+        assert_eq!((none.len(), none[0].id.as_str()), (1, NO_ALIASES_ID));
+
+        // Only the exact word `aliases` is the command; `alias` and others are not.
+        assert!(alias_hits("alias dr x", &aliases).is_none());
+        assert!(alias_hits("alia", &aliases).is_none());
+        assert!(alias_hits("", &aliases).is_none());
     }
 
     #[test]

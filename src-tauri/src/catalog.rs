@@ -24,6 +24,8 @@ pub enum Kind {
     Builtin,
     /// "Run the last command" (`!!`).
     History,
+    /// One of your aliases, listed by the `aliases` command.
+    Alias,
 }
 
 /// One thing that can be run.
