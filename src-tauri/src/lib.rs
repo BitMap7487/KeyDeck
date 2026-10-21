@@ -392,6 +392,11 @@ pub(crate) fn reload_config(app: &AppHandle, announce: bool) {
             Toast { kind: Kind::Warning, title: "Config problem".into(), body: warnings.join("\n") },
         );
     }
+    log::info!(
+        "config loaded: hotkey {}, {alias_count} {}",
+        loaded.config.hotkey.trim(),
+        if alias_count == 1 { "alias" } else { "aliases" }
+    );
     clean &= apply_hotkey(app, &loaded.config.hotkey);
     if announce && clean {
         toast::show(
