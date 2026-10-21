@@ -178,7 +178,7 @@ fn search(
 
     let query = aliases.expand(&query);
     let plugins = registry.candidates();
-    let builtins = builtin::candidates(&query);
+    let builtins = builtin::candidates(&query, &aliases.0.read().unwrap());
     let apps = apps.entries();
     let usage = store.lock();
     let candidates = plugins

@@ -53,15 +53,19 @@ pub fn alias_map(config: &Config) -> (HashMap<String, String>, Vec<String>) {
     (map, problems)
 }
 
-/// Add or change one alias in the config file, keeping everything else in it. Returns the
-/// command the alias had before, if it existed. The file is only touched if it is valid JSON, so
-/// a typo you are in the middle of fixing is never overwritten.
-pub fn set_alias(path: &Path, name: &str, command: &str) -> Result<Option<String>, String> {
-    let (key, command) = check_alias(name, command).map_err(|e| e.replace(" is ignored", " cannot be added"))?;
-
+/// Read config.json as JSON, let `change` edit its `aliases` object, and save it again if
+/// `change` says it changed something. Everything else in the file is kept. The file is only
+/// touched if it is valid JSON, so a typo you are in the middle of fixing is never overwritten.
+/// Returns `None` when there is no file and `create` is false.
+fn edit_aliases<T>(
+    path: &Path,
+    create: bool,
+    change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> (T, bool),
+) -> Result<Option<T>, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && create => "{}".to_string(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
     };
     let mut root: serde_json::Value = serde_json::from_str(&text)
@@ -74,24 +78,56 @@ pub fn set_alias(path: &Path, name: &str, command: &str) -> Result<Option<String
         .as_object_mut()
         .ok_or_else(|| "\"aliases\" in config.json must be an object.".to_string())?;
 
-    // An existing alias may be spelled with other capitals; replace it rather than add a twin.
-    let existing: Vec<String> = aliases.keys().filter(|k| k.trim().to_lowercase() == key).cloned().collect();
-    let mut previous = None;
-    for old in existing {
-        previous = aliases.remove(&old).and_then(|v| v.as_str().map(str::to_string));
+    let (result, changed) = change(aliases);
+    if changed {
+        let mut out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+        out.push('\n');
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, out)
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .map_err(|err| format!("Could not save {}: {err}", path.display()))?;
     }
-    aliases.insert(key, serde_json::Value::String(command));
+    Ok(Some(result))
+}
 
-    let mut out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-    out.push('\n');
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, out)
-        .and_then(|()| std::fs::rename(&tmp, path))
-        .map_err(|err| format!("Could not save {}: {err}", path.display()))?;
-    Ok(previous)
+/// Keys of `aliases` that are the same name as `key` (ignoring case and spaces around it).
+fn matching_keys(aliases: &serde_json::Map<String, serde_json::Value>, key: &str) -> Vec<String> {
+    aliases.keys().filter(|k| k.trim().to_lowercase() == key).cloned().collect()
+}
+
+/// Add or change one alias in the config file. Returns the command the alias had before, if it
+/// existed.
+pub fn set_alias(path: &Path, name: &str, command: &str) -> Result<Option<String>, String> {
+    let (key, command) = check_alias(name, command).map_err(|e| e.replace(" is ignored", " cannot be added"))?;
+    let previous = edit_aliases(path, true, |aliases| {
+        // An existing alias may be spelled with other capitals; replace it rather than add a twin.
+        let mut previous = None;
+        for old in matching_keys(aliases, &key) {
+            previous = aliases.remove(&old).and_then(|v| v.as_str().map(str::to_string));
+        }
+        aliases.insert(key, serde_json::Value::String(command));
+        (previous, true)
+    })?;
+    Ok(previous.flatten())
+}
+
+/// Remove an alias from the config file. Returns the command it had, or `None` if there was no
+/// such alias (the file is left alone then).
+pub fn remove_alias(path: &Path, name: &str) -> Result<Option<String>, String> {
+    let key = name.trim().to_lowercase();
+    let removed = edit_aliases(path, false, |aliases| {
+        let found = matching_keys(aliases, &key);
+        let mut previous = None;
+        for old in &found {
+            previous = aliases.remove(old).map(|v| v.as_str().unwrap_or_default().to_string());
+        }
+        (previous, !found.is_empty())
+    })?;
+    Ok(removed.flatten())
 }
 
 /// A config plus anything the user should be told about it.
@@ -240,6 +276,29 @@ mod tests {
         assert_eq!(config.aliases.len(), 2, "no twin for Dr/dr: {:?}", config.aliases);
         assert_eq!(config.aliases["dr"], "docker restart web");
         assert_eq!(config.aliases["g"], "search github");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn remove_alias_removes_only_that_alias() {
+        let path = temp_file("removealias");
+        // No file: nothing to remove, and none is created.
+        assert_eq!(remove_alias(&path, "dr").unwrap(), None);
+        assert!(!path.exists());
+
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{ "hotkey": "Ctrl+K", "aliases": { "dr": "docker restart", "Np": "notepad" } }"#).unwrap();
+        assert_eq!(remove_alias(&path, " DR ").unwrap(), Some("docker restart".to_string()));
+        assert_eq!(remove_alias(&path, "np").unwrap(), Some("notepad".to_string()));
+        assert_eq!(remove_alias(&path, "np").unwrap(), None, "already gone");
+        let config = load(&path).config;
+        assert!(config.aliases.is_empty());
+        assert_eq!(config.hotkey, "Ctrl+K");
+
+        // A broken file is reported and left alone.
+        std::fs::write(&path, "{ half typed").unwrap();
+        assert!(remove_alias(&path, "dr").unwrap_err().contains("not valid JSON"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ half typed");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

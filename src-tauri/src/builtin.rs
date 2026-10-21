@@ -2,6 +2,8 @@
 //! matched by whole words (`conf` finds "config", `chrome` does not) and always rank above
 //! plugins and apps, so they never get lost between unrelated results.
 
+use std::collections::HashMap;
+
 use tauri::AppHandle;
 
 use crate::catalog::{Candidate, Kind};
@@ -12,12 +14,14 @@ use crate::tray;
 
 pub const ID_PREFIX: &str = "builtin:";
 const ALIAS_USAGE: &str = "alias <name> <command>, e.g. alias dr docker restart";
+const UNALIAS_USAGE: &str = "unalias <name>, e.g. unalias dr";
 /// Far above any match score or frecency boost, so these always come first.
 const BIAS: i32 = 10_000;
 
 /// (name, title, description, words the command is found by)
 const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("alias", "KeyDeck: Add alias", ALIAS_USAGE, "alias aliases shortcut shortcuts create add new"),
+    ("unalias", "KeyDeck: Remove alias", UNALIAS_USAGE, "unalias remove delete rm shortcut shortcuts"),
     ("config", "KeyDeck: Open config file", "Hotkey and aliases, in Notepad", "config configuration settings preferences options hotkey open file"),
     ("reload", "KeyDeck: Reload config", "Apply changes made to config.json", "reload refresh apply config configuration settings"),
     ("plugins", "KeyDeck: Open plugins folder", "Where your plugins live", "plugins plugin folder directory open scripts"),
@@ -26,13 +30,23 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("quit", "KeyDeck: Quit", "Exit KeyDeck completely", "quit exit close stop shutdown"),
 ];
 
-/// The commands, for the query being typed: the alias command previews what it would add.
-pub fn candidates(query: &str) -> Vec<Candidate> {
+/// The commands, for the query being typed: the alias commands preview what they would do.
+pub fn candidates(query: &str, aliases: &HashMap<String, String>) -> Vec<Candidate> {
     COMMANDS
         .iter()
         .map(|(name, title, description, words)| {
-            let description = match (*name, parse_alias(query)) {
-                ("alias", Some((alias, command))) => format!("Add alias {alias} \u{2192} {command}"),
+            let description = match *name {
+                "alias" => match parse_alias(query) {
+                    Some((alias, command)) => format!("Add alias {alias} \u{2192} {command}"),
+                    None => description.to_string(),
+                },
+                "unalias" => match parse_unalias(query) {
+                    Some(alias) => match aliases.get(&alias) {
+                        Some(command) => format!("Remove alias {alias} \u{2192} {command}"),
+                        None => format!("There is no alias called {alias}"),
+                    },
+                    None => description.to_string(),
+                },
                 _ => description.to_string(),
             };
             Candidate {
@@ -43,8 +57,8 @@ pub fn candidates(query: &str) -> Vec<Candidate> {
                 label: "keydeck".to_string(),
                 // Every command also answers to "keydeck".
                 haystack: format!("keydeck {words}"),
-                // `alias` takes the rest of the line; the others take nothing.
-                command_words: usize::from(*name == "alias"),
+                // The alias commands take the rest of the line; the others take nothing.
+                command_words: usize::from(matches!(*name, "alias" | "unalias")),
                 bias: BIAS,
                 strict: true,
             }
@@ -59,7 +73,61 @@ fn parse_alias(query: &str) -> Option<(String, String)> {
     (!command.is_empty()).then(|| (name.to_lowercase(), command.to_string()))
 }
 
+/// The alias name from `unalias <name>` (also `remove alias <name>`, `delete <name>`).
+fn parse_unalias(query: &str) -> Option<String> {
+    let mut words = tokenize(strip_command_prefix(query)).into_iter().skip(1);
+    let first = words.next()?;
+    let name = if first.eq_ignore_ascii_case("alias") { words.next()? } else { first };
+    Some(name.to_lowercase())
+}
+
+fn remove_alias(app: &AppHandle, query: &str) {
+    let Some(name) = parse_unalias(query) else {
+        toast::show(
+            app,
+            Toast { kind: ToastKind::Warning, title: "Remove an alias".into(), body: UNALIAS_USAGE.into() },
+        );
+        return;
+    };
+
+    match config::remove_alias(&config::config_path(), &name) {
+        Ok(Some(old)) => {
+            crate::reload_config(app, false);
+            toast::show(
+                app,
+                Toast {
+                    kind: ToastKind::Success,
+                    title: "Alias removed".into(),
+                    body: format!("{name} \u{2192} {old}"),
+                },
+            );
+        }
+        Ok(None) => toast::show(
+            app,
+            Toast {
+                kind: ToastKind::Warning,
+                title: "No such alias".into(),
+                body: format!("There is no alias called {name}."),
+            },
+        ),
+        Err(message) => {
+            log::warn!("{message}");
+            toast::show(
+                app,
+                Toast { kind: ToastKind::Error, title: "Could not remove alias".into(), body: message },
+            );
+        }
+    }
+}
+
 fn add_alias(app: &AppHandle, query: &str) {
+    // `alias remove dr` means "remove", not "make remove an alias for dr".
+    let first = tokenize(strip_command_prefix(query)).into_iter().nth(1).unwrap_or_default();
+    if ["remove", "delete", "rm"].iter().any(|word| first.eq_ignore_ascii_case(word)) {
+        let rest = text_after_words(query, 2);
+        return remove_alias(app, &format!("unalias {rest}"));
+    }
+
     let Some((name, command)) = parse_alias(query) else {
         toast::show(
             app,
@@ -93,6 +161,7 @@ fn add_alias(app: &AppHandle, query: &str) {
 pub fn run(app: &AppHandle, name: &str, query: &str) {
     match name {
         "alias" => add_alias(app, query),
+        "unalias" => remove_alias(app, query),
         "config" => tray::open_config(),
         "reload" => crate::reload_config(app, true),
         "plugins" => tray::open_plugins_folder(app),
@@ -110,13 +179,13 @@ mod tests {
     use crate::state::State;
 
     fn ids(query: &str) -> Vec<String> {
-        let all = candidates(query);
+        let all = candidates(query, &HashMap::new());
         rank(all.iter(), query, &State::default(), 0).into_iter().map(|h| h.id).collect()
     }
 
     #[test]
     fn every_command_has_a_handler_name_and_a_unique_id() {
-        let all = candidates("");
+        let all = candidates("", &HashMap::new());
         let mut seen = std::collections::HashSet::new();
         for c in &all {
             assert!(seen.insert(c.id.clone()), "duplicate {}", c.id);
@@ -149,11 +218,33 @@ mod tests {
         assert_eq!(parse_alias("alias dr"), None);
         assert_eq!(parse_alias("alias"), None);
 
-        let preview = candidates("alias dr docker restart");
+        let preview = candidates("alias dr docker restart", &HashMap::new());
         let alias = preview.iter().find(|c| c.id == "builtin:alias").unwrap();
         assert!(alias.description.contains("dr") && alias.description.contains("docker restart"));
-        let usage = candidates("alias");
+        let usage = candidates("alias", &HashMap::new());
         assert_eq!(usage.iter().find(|c| c.id == "builtin:alias").unwrap().description, ALIAS_USAGE);
+    }
+
+    #[test]
+    fn unalias_names_the_alias_however_it_is_asked_for() {
+        assert_eq!(parse_unalias("unalias DR"), Some("dr".into()));
+        assert_eq!(parse_unalias("remove alias dr"), Some("dr".into()));
+        assert_eq!(parse_unalias("delete dr"), Some("dr".into()));
+        assert_eq!(parse_unalias("unalias"), None);
+        assert_eq!(parse_unalias("remove alias"), None);
+
+        assert_eq!(ids("unalias dr"), ["builtin:unalias"]);
+        assert_eq!(ids("remove alias dr"), ["builtin:unalias"]);
+        // `alias` alone does not drag in the remove command.
+        assert_eq!(ids("alias"), ["builtin:alias"]);
+
+        let aliases = HashMap::from([("dr".to_string(), "docker restart".to_string())]);
+        let describe = |query: &str| {
+            candidates(query, &aliases).into_iter().find(|c| c.id == "builtin:unalias").unwrap().description
+        };
+        assert!(describe("unalias dr").contains("docker restart"));
+        assert!(describe("unalias nope").contains("no alias called nope"));
+        assert_eq!(describe("unalias"), UNALIAS_USAGE);
     }
 
     #[test]
