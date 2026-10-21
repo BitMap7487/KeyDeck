@@ -29,7 +29,7 @@ export function ResultList({ id, hits, selected, onSelect, onRun }: Props) {
         const isSelected = i === selected
         return (
           <li
-            key={hit.trigger}
+            key={hit.id}
             id={optionId(id, i)}
             role="option"
             aria-selected={isSelected}
@@ -49,7 +49,9 @@ export function ResultList({ id, hits, selected, onSelect, onRun }: Props) {
             {isSelected ? (
               <Key>↵</Key>
             ) : (
-              <span className="shrink-0 font-mono text-[11px] text-muted/70">{hit.trigger}</span>
+              <span className="shrink-0 font-mono text-[11px] text-muted/70">
+                {hit.label || hit.kind}
+              </span>
             )}
           </li>
         )

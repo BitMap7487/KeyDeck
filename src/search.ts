@@ -1,8 +1,12 @@
-/** A command returned by the Rust `search` command. */
+/** A result returned by the Rust `search` command. */
 export type Hit = {
-  trigger: string
+  /** Stable identity, e.g. `plugin:echo` or `app:visual studio code`. */
+  id: string
+  kind: 'plugin' | 'app' | 'exe'
   title: string
   description: string
+  /** A plugin's trigger; empty for apps and programs. */
+  label: string
 }
 
 /** Plugin loading state from the Rust `get_status` command. */

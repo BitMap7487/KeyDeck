@@ -1,11 +1,16 @@
+mod apps;
+mod catalog;
 mod config;
 mod plugins;
+mod query;
 mod toast;
 mod tray;
 
 use std::sync::Mutex;
 
-use plugins::{Registry, SearchHit, Status};
+use apps::AppIndex;
+use catalog::SearchHit;
+use plugins::{PLUGIN_ID_PREFIX, Registry, Status};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent,
 };
@@ -18,6 +23,9 @@ const SHOWN_EVENT: &str = "keydeck://shown";
 const HIDDEN_EVENT: &str = "keydeck://hidden";
 /// Emitted when the plugins folder changed and the registry was reloaded.
 const PLUGINS_CHANGED_EVENT: &str = "keydeck://plugins-changed";
+
+/// How long the list of apps is reused before it is rebuilt in the background.
+const APPS_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// Compact (search bar only) window size. Keep in sync with tauri.conf.json.
 const WIDTH: f64 = 560.0;
@@ -95,13 +103,17 @@ fn hide_launcher(window: &WebviewWindow) {
     let _ = window.emit(HIDDEN_EVENT, ());
 }
 
-/// Pick up new or edited plugins every time the launcher opens. Runs on a worker thread, so
-/// showing the window is never delayed; the frontend re-searches when the change event arrives.
+/// Pick up new or edited plugins and newly installed apps every time the launcher opens. Runs on
+/// a worker thread, so showing the window is never delayed; the frontend re-searches when the
+/// change event arrives.
 fn refresh_plugins(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let changed = app.try_state::<Registry>().is_some_and(|registry| registry.reload_if_changed());
-        if changed {
+        let plugins_changed =
+            app.try_state::<Registry>().is_some_and(|registry| registry.reload_if_changed());
+        let apps_changed =
+            app.try_state::<AppIndex>().is_some_and(|apps| apps.refresh_if_stale(APPS_MAX_AGE));
+        if plugins_changed || apps_changed {
             let _ = app.emit(PLUGINS_CHANGED_EVENT, ());
         }
     });
@@ -148,8 +160,10 @@ fn watch_plugins(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn search(registry: State<'_, Registry>, query: String) -> Vec<SearchHit> {
-    registry.search(&query)
+fn search(registry: State<'_, Registry>, apps: State<'_, AppIndex>, query: String) -> Vec<SearchHit> {
+    let plugins = registry.candidates();
+    let apps = apps.entries();
+    catalog::rank(plugins.iter().chain(apps.iter().map(|entry| &entry.candidate)), &query)
 }
 
 #[tauri::command]
@@ -157,34 +171,47 @@ fn get_status(registry: State<'_, Registry>) -> Status {
     registry.status()
 }
 
-/// Close the launcher immediately, then run the command in the background. `query` is the full
-/// text from the input, so the plugin receives the arguments typed after its trigger.
+/// Close the launcher immediately, then run the command in the background. `id` is the id of the
+/// search result; `query` is the full text from the input, so the command receives the arguments
+/// typed after its name.
 #[tauri::command]
 fn run_command(
     app: AppHandle,
     window: WebviewWindow,
     registry: State<'_, Registry>,
-    trigger: String,
+    apps: State<'_, AppIndex>,
+    id: String,
     query: String,
 ) {
     hide_launcher(&window);
-    match registry.resolve(&trigger, &query) {
-        Some((plugin, args)) => {
-            registry.run(plugin, args, move |report| {
-                let toast = match (report.success, report.message) {
-                    (true, Some(body)) => Toast { kind: Kind::Success, title: report.title, body },
-                    (false, body) => Toast {
-                        kind: Kind::Error,
-                        title: format!("{} failed", report.title),
-                        body: body.unwrap_or_default(),
-                    },
-                    // Nothing to say: the plugin did its job quietly.
-                    (true, None) => return,
-                };
-                toast::show(&app, toast);
-            });
+
+    if let Some(trigger) = id.strip_prefix(PLUGIN_ID_PREFIX) {
+        match registry.resolve(trigger, &query) {
+            Some((plugin, args)) => {
+                registry.run(plugin, args, move |report| {
+                    let toast = match (report.success, report.message) {
+                        (true, Some(body)) => Toast { kind: Kind::Success, title: report.title, body },
+                        (false, body) => Toast {
+                            kind: Kind::Error,
+                            title: format!("{} failed", report.title),
+                            body: body.unwrap_or_default(),
+                        },
+                        // Nothing to say: the plugin did its job quietly.
+                        (true, None) => return,
+                    };
+                    toast::show(&app, toast);
+                });
+            }
+            None => log::warn!("unknown command: {trigger}"),
         }
-        None => log::warn!("unknown command: {trigger}"),
+        return;
+    }
+
+    // An app or program. Programs on PATH take the words after their name as arguments.
+    let (_, args) = query::split_query(1, &query);
+    if let Err(message) = apps.launch(&id, &args) {
+        log::error!("{message}");
+        toast::show(&app, Toast { kind: Kind::Error, title: "Could not start".into(), body: message });
     }
 }
 
@@ -317,6 +344,7 @@ pub fn run() {
             let registry = Registry::new(plugins::default_plugins_dir());
             registry.init();
             app.manage(registry);
+            app.manage(AppIndex::new());
             app.manage(ToastState::new());
             app.manage(ActiveHotkey(Mutex::new(None)));
 
@@ -325,6 +353,8 @@ pub fn run() {
             toast::create_window(handle)?;
             tray::build(handle)?;
             reload_config(handle, false);
+            // Index apps in the background; the launcher re-searches when it is done.
+            refresh_plugins(handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

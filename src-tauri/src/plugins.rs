@@ -16,9 +16,10 @@ use std::thread::JoinHandle;
 use std::time::SystemTime;
 
 use log::{error, info, warn};
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::{Deserialize, Serialize};
+
+use crate::catalog::{Candidate, Kind};
+use crate::query::split_query;
 
 const RUNNER_JS: &str = include_str!("../runtime/runner.js");
 
@@ -35,7 +36,6 @@ const DEFAULT_PLUGINS: &[(&str, &str)] = &[
 
 /// Prefix of the result line printed by runner.js.
 const SENTINEL: &str = "@@KEYDECK@@";
-const MAX_RESULTS: usize = 50;
 const MAX_PROBLEMS_SHOWN: usize = 3;
 const NODE_MISSING: &str =
     "Node.js was not found. Install it from nodejs.org, then open the launcher and choose Check again.";
@@ -47,14 +47,6 @@ pub struct Plugin {
     pub title: String,
     pub description: String,
     pub file: PathBuf,
-}
-
-/// What the frontend sees for each search result.
-#[derive(Debug, Serialize)]
-pub struct SearchHit {
-    pub trigger: String,
-    pub title: String,
-    pub description: String,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -69,94 +61,32 @@ pub struct Status {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Query parsing and search
+// As search candidates
 // ---------------------------------------------------------------------------------------------
 
-/// A leading `>` marks command mode (`> docker restart`); it is not part of the query.
-fn strip_command_prefix(query: &str) -> &str {
-    query.trim_start().trim_start_matches('>').trim()
-}
+/// Your own plugins win ties against apps and programs.
+const PLUGIN_BIAS: i32 = 30;
 
-/// Split into words, keeping quoted text together: `base64 "hello world"` gives
-/// `["base64", "hello world"]`. Quotes only open at the start of a word, so `it's` is literal,
-/// and backslashes are never special (Windows paths).
-pub fn tokenize(input: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut quote: Option<char> = None;
+pub const PLUGIN_ID_PREFIX: &str = "plugin:";
 
-    for c in input.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => current.push(c),
-            None if (c == '"' || c == '\'') && !in_token => {
-                quote = Some(c);
-                in_token = true;
-            }
-            None if c.is_whitespace() => {
-                if in_token {
-                    tokens.push(std::mem::take(&mut current));
-                    in_token = false;
-                }
-            }
-            None => {
-                current.push(c);
-                in_token = true;
-            }
+impl Plugin {
+    /// A trigger of N words takes the first N words of the query; the rest are arguments.
+    fn command_words(&self) -> usize {
+        self.trigger.split_whitespace().count().max(1)
+    }
+
+    pub fn candidate(&self) -> Candidate {
+        Candidate {
+            id: format!("{PLUGIN_ID_PREFIX}{}", self.trigger),
+            kind: Kind::Plugin,
+            title: self.title.clone(),
+            description: self.description.clone(),
+            label: self.trigger.clone(),
+            haystack: format!("{} {}", self.trigger, self.title),
+            command_words: self.command_words(),
+            bias: PLUGIN_BIAS,
         }
     }
-    if in_token {
-        tokens.push(current);
-    }
-    tokens
-}
-
-/// Split a query into the part that names the command and the arguments after it. A trigger of
-/// N words takes the first N words of the query, so `echo hello world` runs `echo` with
-/// `["hello", "world"]` while `dckr rstrt` is still matched as a whole against `docker restart`.
-fn split_query(trigger: &str, query: &str) -> (String, Vec<String>) {
-    let words = trigger.split_whitespace().count().max(1);
-    let mut tokens = tokenize(strip_command_prefix(query));
-    let args = if tokens.len() > words { tokens.split_off(words) } else { Vec::new() };
-    (tokens.join(" "), args)
-}
-
-fn search_plugins(plugins: &[Plugin], query: &str) -> Vec<SearchHit> {
-    if strip_command_prefix(query).is_empty() {
-        return Vec::new();
-    }
-
-    let mut matcher = Matcher::new(Config::DEFAULT);
-    let mut buf = Vec::new();
-
-    let mut scored: Vec<(u32, &Plugin)> = plugins
-        .iter()
-        .filter_map(|p| {
-            let (command, _) = split_query(&p.trigger, query);
-            if command.is_empty() {
-                return None;
-            }
-            // Each word of the command is matched independently, so `dckr rstrt` finds
-            // `docker restart`.
-            let pattern = Pattern::parse(&command, CaseMatching::Ignore, Normalization::Smart);
-            let haystack = format!("{} {}", p.trigger, p.title);
-            let score = pattern.score(Utf32Str::new(&haystack, &mut buf), &mut matcher)?;
-            Some((score, p))
-        })
-        .collect();
-
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
-
-    scored
-        .into_iter()
-        .take(MAX_RESULTS)
-        .map(|(_, p)| SearchHit {
-            trigger: p.trigger.clone(),
-            title: p.title.clone(),
-            description: p.description.clone(),
-        })
-        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -483,8 +413,13 @@ impl Registry {
         true
     }
 
-    pub fn search(&self, query: &str) -> Vec<SearchHit> {
-        search_plugins(&self.inner.read().unwrap().plugins, query)
+    pub fn candidates(&self) -> Vec<Candidate> {
+        self.inner.read().unwrap().plugins.iter().map(Plugin::candidate).collect()
+    }
+
+    #[cfg(test)]
+    fn search(&self, query: &str) -> Vec<crate::catalog::SearchHit> {
+        crate::catalog::rank(self.candidates().iter(), query)
     }
 
     pub fn status(&self) -> Status {
@@ -509,7 +444,7 @@ impl Registry {
     pub fn resolve(&self, trigger: &str, query: &str) -> Option<(Plugin, Vec<String>)> {
         let inner = self.inner.read().unwrap();
         let plugin = inner.plugins.iter().find(|p| p.trigger == trigger)?;
-        let (_, args) = split_query(&plugin.trigger, query);
+        let (_, args) = split_query(plugin.command_words(), query);
         Some((plugin.clone(), args))
     }
 
@@ -549,8 +484,13 @@ mod tests {
         }
     }
 
-    fn triggers(hits: &[SearchHit]) -> Vec<&str> {
-        hits.iter().map(|h| h.trigger.as_str()).collect()
+    fn triggers(hits: &[crate::catalog::SearchHit]) -> Vec<&str> {
+        hits.iter().map(|h| h.label.as_str()).collect()
+    }
+
+    fn search_plugins(plugins: &[Plugin], query: &str) -> Vec<crate::catalog::SearchHit> {
+        let candidates: Vec<_> = plugins.iter().map(Plugin::candidate).collect();
+        crate::catalog::rank(candidates.iter(), query)
     }
 
     fn sample() -> Vec<Plugin> {
@@ -569,36 +509,6 @@ mod tests {
     }
 
     // --- parsing and search (no Node needed) ---
-
-    #[test]
-    fn tokenize_keeps_quoted_text_together() {
-        assert_eq!(tokenize(r#"base64 "hello world""#), ["base64", "hello world"]);
-        assert_eq!(tokenize("a   b\tc"), ["a", "b", "c"]);
-        assert_eq!(tokenize("say 'hi there' now"), ["say", "hi there", "now"]);
-        assert_eq!(tokenize(r#"empty "" arg"#), ["empty", "", "arg"]);
-    }
-
-    #[test]
-    fn tokenize_treats_mid_word_quotes_and_backslashes_literally() {
-        assert_eq!(tokenize("it's fine"), ["it's", "fine"]);
-        assert_eq!(tokenize(r"open C:\Users\me"), ["open", r"C:\Users\me"]);
-        assert_eq!(tokenize(r#"say "unclosed quote"#), ["say", "unclosed quote"]);
-    }
-
-    #[test]
-    fn split_query_takes_one_word_per_trigger_word() {
-        let (command, args) = split_query("echo", "echo hello world");
-        assert_eq!(command, "echo");
-        assert_eq!(args, ["hello", "world"]);
-
-        let (command, args) = split_query("docker restart", "> docker restart web");
-        assert_eq!(command, "docker restart");
-        assert_eq!(args, ["web"]);
-
-        let (command, args) = split_query("docker restart", "dckr");
-        assert_eq!(command, "dckr");
-        assert!(args.is_empty());
-    }
 
     #[test]
     fn fuzzy_finds_docker_restart_from_abbreviations() {

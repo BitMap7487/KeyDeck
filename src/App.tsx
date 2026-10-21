@@ -142,7 +142,7 @@ export default function App() {
   // Rust hides the window immediately, then runs the plugin in the background. The full query
   // goes along so the plugin receives the arguments typed after its trigger.
   const run = (hit: Hit | undefined) => {
-    if (hit) void invoke('run_command', { trigger: hit.trigger, query })
+    if (hit) void invoke('run_command', { id: hit.id, query })
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {

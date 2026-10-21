@@ -1,0 +1,139 @@
+//! Everything the launcher can run (plugins, apps, command-line programs) as one list of
+//! candidates, and the fuzzy ranking over it.
+
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+use serde::Serialize;
+
+use crate::query::{split_query, strip_command_prefix};
+
+pub const MAX_RESULTS: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Plugin,
+    /// A Start Menu shortcut or Store app.
+    App,
+    /// A program found on `PATH`.
+    Exe,
+}
+
+/// One thing that can be run.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    /// Stable identity, e.g. `plugin:echo` or `app:visual studio code`.
+    pub id: String,
+    pub kind: Kind,
+    pub title: String,
+    pub description: String,
+    /// Small label shown at the right of the row (a plugin's trigger).
+    pub label: String,
+    /// The text the query is matched against.
+    pub haystack: String,
+    /// How many leading words of the query name this candidate; the rest are its arguments.
+    /// `0` means it takes no arguments.
+    pub command_words: usize,
+    /// Added to the match score, so your own commands win ties and loose `PATH` programs lose.
+    pub bias: i32,
+}
+
+/// What the frontend sees for each search result.
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchHit {
+    pub id: String,
+    pub kind: Kind,
+    pub title: String,
+    pub description: String,
+    pub label: String,
+}
+
+impl Candidate {
+    pub fn hit(&self) -> SearchHit {
+        SearchHit {
+            id: self.id.clone(),
+            kind: self.kind,
+            title: self.title.clone(),
+            description: self.description.clone(),
+            label: self.label.clone(),
+        }
+    }
+}
+
+/// Fuzzy-match the query against every candidate, best first.
+pub fn rank<'a>(candidates: impl Iterator<Item = &'a Candidate>, query: &str) -> Vec<SearchHit> {
+    if strip_command_prefix(query).is_empty() {
+        return Vec::new();
+    }
+
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut buf = Vec::new();
+
+    let mut scored: Vec<(i64, &Candidate)> = candidates
+        .filter_map(|c| {
+            let (command, _) = split_query(c.command_words, query);
+            if command.is_empty() {
+                return None;
+            }
+            // Each word of the command is matched independently, so `dckr rstrt` finds
+            // `docker restart`.
+            let pattern = Pattern::parse(&command, CaseMatching::Ignore, Normalization::Smart);
+            let score = pattern.score(Utf32Str::new(&c.haystack, &mut buf), &mut matcher)?;
+            Some((i64::from(score) + i64::from(c.bias), c))
+        })
+        .collect();
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+    scored.into_iter().take(MAX_RESULTS).map(|(_, c)| c.hit()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub fn candidate(id: &str, kind: Kind, title: &str, haystack: &str, words: usize, bias: i32) -> Candidate {
+        Candidate {
+            id: id.into(),
+            kind,
+            title: title.into(),
+            description: String::new(),
+            label: String::new(),
+            haystack: haystack.into(),
+            command_words: words,
+            bias,
+        }
+    }
+
+    fn ids(hits: &[SearchHit]) -> Vec<&str> {
+        hits.iter().map(|h| h.id.as_str()).collect()
+    }
+
+    #[test]
+    fn plugins_win_ties_and_path_programs_lose_them() {
+        let all = [
+            candidate("exe:code", Kind::Exe, "code", "code", 1, -40),
+            candidate("app:code", Kind::App, "Code", "Code", 0, 0),
+            candidate("plugin:code", Kind::Plugin, "Code", "code Code", 1, 30),
+        ];
+        assert_eq!(ids(&rank(all.iter(), "code")), ["plugin:code", "app:code", "exe:code"]);
+    }
+
+    #[test]
+    fn apps_match_the_whole_query_and_take_no_arguments() {
+        let all = [
+            candidate("app:visual studio code", Kind::App, "Visual Studio Code", "Visual Studio Code", 0, 0),
+            candidate("exe:git", Kind::Exe, "git", "git", 1, -40),
+        ];
+        assert_eq!(ids(&rank(all.iter(), "vs code")), ["app:visual studio code"]);
+        // The word after a one-word command is an argument, so `git status` still finds git.
+        assert_eq!(ids(&rank(all.iter(), "git status")), ["exe:git"]);
+    }
+
+    #[test]
+    fn empty_and_unmatched_queries_return_nothing() {
+        let all = [candidate("app:a", Kind::App, "Alpha", "Alpha", 0, 0)];
+        for query in ["", "   ", ">", "zzzqqq"] {
+            assert!(rank(all.iter(), query).is_empty(), "query {query:?}");
+        }
+    }
+}
