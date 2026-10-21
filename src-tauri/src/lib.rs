@@ -1,4 +1,5 @@
 mod apps;
+mod builtin;
 mod catalog;
 mod config;
 mod plugins;
@@ -177,9 +178,13 @@ fn search(
 
     let query = aliases.expand(&query);
     let plugins = registry.candidates();
+    let builtins = builtin::candidates();
     let apps = apps.entries();
     let usage = store.lock();
-    let candidates = plugins.iter().chain(apps.iter().map(|entry| &entry.candidate));
+    let candidates = plugins
+        .iter()
+        .chain(builtins.iter())
+        .chain(apps.iter().map(|entry| &entry.candidate));
     catalog::rank(candidates, &query, &usage, state::unix_now())
 }
 
@@ -222,6 +227,12 @@ fn run_command(
     query: String,
 ) {
     hide_launcher(&window);
+
+    // KeyDeck's own commands are not remembered, so `!!` can never repeat "quit".
+    if let Some(name) = id.strip_prefix(builtin::ID_PREFIX) {
+        builtin::run(&app, name);
+        return;
+    }
 
     // `!!` repeats the last command exactly as it was typed.
     let (id, query) = if id == RERUN_ID {

@@ -20,6 +20,8 @@ pub enum Kind {
     App,
     /// A program found on `PATH`.
     Exe,
+    /// A command that is part of KeyDeck itself.
+    Builtin,
     /// "Run the last command" (`!!`).
     History,
 }
@@ -41,6 +43,10 @@ pub struct Candidate {
     pub command_words: usize,
     /// Added to the match score, so your own commands win ties and loose `PATH` programs lose.
     pub bias: i32,
+    /// Match whole-word starts instead of scattered letters: every word of the query must be the
+    /// start of a word in `haystack`. Used for KeyDeck's own commands, which sit above everything
+    /// else and so must only match on purpose.
+    pub strict: bool,
 }
 
 /// What the frontend sees for each search result.
@@ -86,16 +92,37 @@ pub fn rank<'a>(
             if command.is_empty() {
                 return None;
             }
-            // Each word of the command is matched independently, so `dckr rstrt` finds
-            // `docker restart`.
-            let pattern = Pattern::parse(&command, CaseMatching::Ignore, Normalization::Smart);
-            let score = pattern.score(Utf32Str::new(&c.haystack, &mut buf), &mut matcher)?;
+            let score = if c.strict {
+                strict_score(&command, &c.haystack)?
+            } else {
+                // Each word of the command is matched independently, so `dckr rstrt` finds
+                // `docker restart`.
+                let pattern = Pattern::parse(&command, CaseMatching::Ignore, Normalization::Smart);
+                pattern.score(Utf32Str::new(&c.haystack, &mut buf), &mut matcher)?
+            };
             Some((i64::from(score) + i64::from(c.bias) + usage.boost(&c.id, now), c))
         })
         .collect();
 
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
     scored.into_iter().take(MAX_RESULTS).map(|(_, c)| c.hit()).collect()
+}
+
+/// Every word of `command` must be the start of some word of `haystack`, ignoring case. A word
+/// that matches a whole word scores higher than one that only matches its start, so `log` finds
+/// "logs" before "login".
+fn strict_score(command: &str, haystack: &str) -> Option<u32> {
+    let words: Vec<String> = haystack.split_whitespace().map(str::to_lowercase).collect();
+    let mut score = 0;
+    for part in command.split_whitespace() {
+        let part = part.to_lowercase();
+        if words.iter().any(|word| *word == part) {
+            score += 10;
+        } else if !words.iter().any(|word| word.starts_with(&part)) {
+            return None;
+        }
+    }
+    Some(score)
 }
 
 /// The results you use most, for an empty input.
@@ -120,6 +147,7 @@ mod tests {
             haystack: haystack.into(),
             command_words: words,
             bias,
+            strict: false,
         }
     }
 
@@ -139,6 +167,26 @@ mod tests {
             candidate("plugin:code", Kind::Plugin, "Code", "code Code", 1, 30),
         ];
         assert_eq!(ids(&search(all.iter(), "code")), ["plugin:code", "app:code", "exe:code"]);
+    }
+
+    #[test]
+    fn strict_candidates_match_word_starts_only_and_always_rank_first() {
+        let mut builtin = candidate("builtin:config", Kind::Builtin, "KeyDeck: Open config file", "keydeck config open file", 0, 10_000);
+        builtin.strict = true;
+        let all = [
+            candidate("app:config tool", Kind::App, "Config Tool", "Config Tool", 0, 0),
+            candidate("plugin:config", Kind::Plugin, "Config", "config Config", 1, 30),
+            builtin,
+        ];
+        let mut usage = State::default();
+        for _ in 0..100 {
+            usage.record("app:config tool", 0);
+        }
+        let hits = rank(all.iter(), "config", &usage, 0);
+        assert_eq!(ids(&hits)[0], "builtin:config");
+        assert_eq!(ids(&hits).len(), 3);
+        // Scattered letters are not enough for a strict candidate.
+        assert_eq!(ids(&rank(all.iter(), "cfg", &usage, 0)), ["app:config tool", "plugin:config"]);
     }
 
     #[test]

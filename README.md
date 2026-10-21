@@ -16,6 +16,7 @@ A global keystroke launcher for Windows, in the spirit of Spotlight and PowerToy
 - **Frecency:** results you pick often and recently rank higher (picks fade with a 14-day half-life), and an empty box shows your top picks. Usage is kept in `%APPDATA%\KeyDeck\state.json`
 - **Command history:** `Up` in an empty box recalls the last command you ran, and `Up`/`Down` walk through older and newer ones. Typing `!!` offers to rerun the last command (press `Enter`)
 - **Aliases:** define short names for commands in `config.json` (`"dr": "docker restart"`)
+- **Built-in commands:** KeyDeck's own tray actions are also in the launcher: `config` (open config file), `reload`, `plugins` (open plugins folder), `logs`, `autostart` (toggle launch at login) and `quit`. They match whole words only (`conf` finds `config`, `chrome` does not) and always rank above plugins and apps. They are not remembered in history, so `!!` never repeats `quit`
 - Result list that grows the window downward, with `Up`/`Down` to select and `Enter` to run
 - `Enter` closes the launcher instantly and runs the plugin in the background; whatever it prints and returns is logged
 - Plugins are plain Node.js files, auto-loaded from a folder: no registration step. New and edited plugins are picked up automatically, even while the launcher is open

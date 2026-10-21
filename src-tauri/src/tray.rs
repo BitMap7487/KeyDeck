@@ -115,7 +115,7 @@ pub fn open_logs(app: &AppHandle) {
 /// Quit by destroying the windows first. Exiting while the webviews are still alive makes
 /// WebView2 print "Failed to unregister class Chrome_WidgetWin_0" on the way out; once the last
 /// window is gone the app exits by itself. The timer is only a safety net.
-fn quit_app(app: &AppHandle) {
+pub(crate) fn quit_app(app: &AppHandle) {
     for (_, window) in app.webview_windows() {
         let _ = window.destroy();
     }
@@ -128,7 +128,7 @@ fn quit_app(app: &AppHandle) {
 
 /// Flip "Launch at login" in the Windows startup registry, and make the check mark show what
 /// actually happened (the menu flips it on click, even when the change fails).
-fn toggle_autostart(app: &AppHandle) {
+pub(crate) fn toggle_autostart(app: &AppHandle) {
     let autolaunch = app.autolaunch();
     let enable = !autolaunch.is_enabled().unwrap_or(false);
     let result = if enable { autolaunch.enable() } else { autolaunch.disable() };
@@ -149,7 +149,7 @@ fn toggle_autostart(app: &AppHandle) {
 }
 
 /// Open config.json in Notepad (it is created at startup, so it always exists).
-fn open_config() {
+pub(crate) fn open_config() {
     let path = crate::config::config_path();
     if let Err(err) = Command::new("notepad").arg(&path).spawn() {
         warn!("could not open {}: {err}", path.display());

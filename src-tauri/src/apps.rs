@@ -97,6 +97,7 @@ fn entry(id_prefix: &str, kind: Kind, name: &str, description: String, words: us
             haystack: name.to_string(),
             command_words: words,
             bias,
+            strict: false,
         },
         launch,
     }

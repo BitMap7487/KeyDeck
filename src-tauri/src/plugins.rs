@@ -85,6 +85,7 @@ impl Plugin {
             haystack: format!("{} {}", self.trigger, self.title),
             command_words: self.command_words(),
             bias: PLUGIN_BIAS,
+            strict: false,
         }
     }
 }
