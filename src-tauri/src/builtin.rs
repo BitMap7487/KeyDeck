@@ -4,10 +4,12 @@
 
 use std::collections::HashMap;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::catalog::{Candidate, Kind, SearchHit};
+use crate::apps::AppIndex;
 use crate::config;
+use crate::plugins::Registry;
 use crate::query::{strip_command_prefix, text_after_words, tokenize};
 use crate::toast::{self, Kind as ToastKind, Toast};
 use crate::tray;
@@ -169,6 +171,23 @@ fn remove_alias(app: &AppHandle, query: &str) {
     }
 }
 
+/// The title of a plugin, app or program that is called `name`, which an alias with that name
+/// would hide.
+fn shadowed_by(app: &AppHandle, name: &str) -> Option<String> {
+    let plugins = app.try_state::<Registry>().map(|r| r.candidates()).unwrap_or_default();
+    let apps = app.try_state::<AppIndex>();
+    let apps = apps.as_ref().map(|a| a.entries());
+    let all = plugins.iter().chain(apps.iter().flat_map(|entries| entries.iter().map(|e| &e.candidate)));
+    find_named(all, name)
+}
+
+fn find_named<'a>(candidates: impl Iterator<Item = &'a Candidate>, name: &str) -> Option<String> {
+    candidates
+        .filter(|c| matches!(c.kind, Kind::Plugin | Kind::App | Kind::Exe))
+        .find(|c| c.label.eq_ignore_ascii_case(name) || c.title.eq_ignore_ascii_case(name))
+        .map(|c| c.title.clone())
+}
+
 fn add_alias(app: &AppHandle, query: &str) {
     // `alias remove dr` means "remove", not "make remove an alias for dr".
     let first = tokenize(strip_command_prefix(query)).into_iter().nth(1).unwrap_or_default();
@@ -189,10 +208,15 @@ fn add_alias(app: &AppHandle, query: &str) {
         Ok(previous) => {
             // Apply it right away; this also reports anything else wrong in the file.
             crate::reload_config(app, false);
-            let (title, body) = match previous {
+            let (title, mut body) = match previous {
                 Some(old) => ("Alias updated", format!("{name} \u{2192} {command}\nwas: {old}")),
                 None => ("Alias added", format!("{name} \u{2192} {command}")),
             };
+            if let Some(hidden) = shadowed_by(app, &name) {
+                body.push_str(&format!(
+                    "\nHeads up: \"{name}\" is also the name of {hidden}. Typing exactly that now runs the alias instead."
+                ));
+            }
             toast::show(app, Toast { kind: ToastKind::Success, title: title.into(), body });
         }
         Err(message) => {
@@ -323,6 +347,33 @@ mod tests {
         assert!(alias_hits("alias dr x", &aliases).is_none());
         assert!(alias_hits("alia", &aliases).is_none());
         assert!(alias_hits("", &aliases).is_none());
+    }
+
+    #[test]
+    fn find_named_spots_what_an_alias_would_hide() {
+        let item = |id: &str, kind, title: &str, label: &str| Candidate {
+            id: id.into(),
+            kind,
+            title: title.into(),
+            description: String::new(),
+            label: label.into(),
+            haystack: String::new(),
+            command_words: 0,
+            bias: 0,
+            strict: false,
+        };
+        let all = [
+            item("plugin:echo", Kind::Plugin, "Echo Command", "echo"),
+            item("app:code", Kind::App, "Code", ""),
+            item("exe:git", Kind::Exe, "git", ""),
+            item("builtin:quit", Kind::Builtin, "quit", "keydeck"),
+        ];
+        assert_eq!(find_named(all.iter(), "ECHO"), Some("Echo Command".into()));
+        assert_eq!(find_named(all.iter(), "code"), Some("Code".into()));
+        assert_eq!(find_named(all.iter(), "git"), Some("git".into()));
+        assert_eq!(find_named(all.iter(), "dr"), None);
+        // KeyDeck's own commands are not "hidden" by an alias.
+        assert_eq!(find_named(all.iter(), "quit"), None);
     }
 
     #[test]
