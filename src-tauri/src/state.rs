@@ -160,6 +160,15 @@ impl Store {
         self.state.lock().unwrap()
     }
 
+    /// Forget everything: top picks, ranking boosts and command history. Saved right away.
+    pub fn clear(&self) {
+        let mut state = self.lock();
+        *state = State::default();
+        if let Err(err) = save(&self.path, &state) {
+            warn!("could not save {}: {err}", self.path.display());
+        }
+    }
+
     /// Remember that `id` was run with `query` typed, and save.
     pub fn record(&self, id: &str, query: &str) {
         let now = unix_now();
@@ -258,6 +267,25 @@ mod tests {
         again.lock().usage.insert("ancient".into(), Usage { score: 1.0, last: 1 });
         again.record("app:other", "other");
         assert!(!again.lock().usage.contains_key("ancient"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_forgets_usage_and_history_and_stays_forgotten() {
+        let dir = std::env::temp_dir().join(format!("keydeck-state-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("state.json");
+
+        let store = Store::load(path.clone());
+        store.record("app:chrome", "chrome");
+        assert!(!store.lock().top(unix_now(), 5).is_empty());
+        store.clear();
+        assert!(store.lock().top(unix_now(), 5).is_empty());
+        assert!(store.lock().last_command().is_none());
+
+        let again = Store::load(path);
+        assert!(again.lock().top(unix_now(), 5).is_empty());
+        assert!(again.lock().recent_queries(5).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

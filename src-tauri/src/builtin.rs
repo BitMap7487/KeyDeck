@@ -10,6 +10,7 @@ use crate::catalog::{Candidate, Kind, SearchHit};
 use crate::apps::AppIndex;
 use crate::config;
 use crate::plugins::Registry;
+use crate::state::Store;
 use crate::query::{strip_command_prefix, text_after_words, tokenize};
 use crate::toast::{self, Kind as ToastKind, Toast};
 use crate::tray;
@@ -27,6 +28,7 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("config", "KeyDeck: Open config file", "Hotkey and aliases, in Notepad", "config configuration settings preferences options hotkey open file"),
     ("reload", "KeyDeck: Reload config", "Apply changes made to config.json", "reload apply config configuration settings"),
     ("refresh", "KeyDeck: Refresh apps", "Look for newly installed apps and programs now", "refresh rescan reindex update apps applications programs index"),
+    ("clear", "KeyDeck: Clear history", "Forget command history and your frequently used list", "clear history reset forget erase usage frequent recent"),
     ("plugins", "KeyDeck: Open plugins folder", "Where your plugins live", "plugins plugin folder directory open scripts"),
     ("logs", "KeyDeck: View logs", "Open the log folder", "logs log view open debug folder"),
     ("autostart", "KeyDeck: Toggle launch at login", "Start KeyDeck when Windows starts", "autostart startup login launch boot toggle"),
@@ -239,6 +241,19 @@ pub fn run(app: &AppHandle, name: &str, query: &str) {
         "config" => tray::open_config(),
         "reload" => crate::reload_config(app, true),
         "refresh" => crate::refresh_apps_now(app),
+        "clear" => {
+            if let Some(store) = app.try_state::<Store>() {
+                store.clear();
+            }
+            toast::show(
+                app,
+                Toast {
+                    kind: ToastKind::Success,
+                    title: "History cleared".into(),
+                    body: "Command history and the frequently used list were reset.".into(),
+                },
+            );
+        }
         "plugins" => tray::open_plugins_folder(app),
         "logs" => tray::open_logs(app),
         "autostart" => tray::toggle_autostart(app),
@@ -383,6 +398,13 @@ mod tests {
         assert_eq!(ids("refresh"), ["builtin:refresh"]);
         assert_eq!(ids("rescan apps"), ["builtin:refresh"]);
         assert_eq!(ids("reload"), ["builtin:reload"]);
+    }
+
+    #[test]
+    fn clear_history_is_found_by_its_words() {
+        assert_eq!(ids("clear history"), ["builtin:clear"]);
+        assert_eq!(ids("reset"), ["builtin:clear"]);
+        assert_eq!(ids("history"), ["builtin:clear"]);
     }
 
     #[test]
