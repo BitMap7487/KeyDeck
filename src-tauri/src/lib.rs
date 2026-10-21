@@ -439,7 +439,7 @@ pub fn run() {
             recheck_plugins,
             open_node_download,
             hide,
-            toast::get_toast,
+            toast::get_toasts,
             toast::dismiss_toast,
             toast::resize_toast,
             toast::copy_text

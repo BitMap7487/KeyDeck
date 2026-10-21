@@ -1,6 +1,7 @@
 //! Small notification window in the bottom-right corner (near the tray). It shows what a plugin
-//! returned or why it failed, and can copy the text. The window never takes focus, so it does not
-//! interrupt whatever you were typing.
+//! returned or why it failed, and can copy the text. Up to three notifications are stacked, the
+//! newest at the bottom; a fourth pushes the oldest one out. The window never takes focus, so it
+//! does not interrupt whatever you were typing.
 
 use std::sync::Mutex;
 
@@ -12,14 +13,18 @@ use tauri::{
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 pub const LABEL: &str = "toast";
-/// Emitted to the toast window with a `Toast` payload.
-const TOAST_EVENT: &str = "keydeck://toast";
+/// Emitted to the toast window with the whole stack (`Vec<Entry>`) whenever it changes.
+const TOASTS_EVENT: &str = "keydeck://toasts";
 
-/// Keep in sync with TOAST_WIDTH in src/Toast.tsx.
+/// Width of the notification window.
 const WIDTH: f64 = 380.0;
 const DEFAULT_HEIGHT: f64 = 96.0;
 /// Gap to the screen edges, in logical pixels.
 const MARGIN: f64 = 12.0;
+/// The most notifications shown at once.
+pub const MAX_VISIBLE: usize = 3;
+/// Tallest the window can get: three cards with long text.
+const MAX_HEIGHT: f64 = 800.0;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -29,23 +34,60 @@ pub enum Kind {
     Warning,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct Toast {
     pub kind: Kind,
     pub title: String,
     pub body: String,
 }
 
-/// The toast currently on screen (or about to be). The frontend asks for it on startup, so a toast
-/// sent before the page finished loading is not lost.
+/// A notification on screen. The id lets the page time and dismiss each one on its own.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Entry {
+    pub id: u64,
+    pub kind: Kind,
+    pub title: String,
+    pub body: String,
+}
+
+/// The notifications currently shown, oldest first.
+#[derive(Default)]
+struct Stack {
+    next_id: u64,
+    items: Vec<Entry>,
+}
+
+impl Stack {
+    /// Add a notification at the bottom. Beyond `MAX_VISIBLE`, the oldest ones are dropped.
+    fn push(&mut self, toast: Toast) {
+        self.next_id += 1;
+        self.items.push(Entry {
+            id: self.next_id,
+            kind: toast.kind,
+            title: toast.title,
+            body: toast.body,
+        });
+        if self.items.len() > MAX_VISIBLE {
+            let excess = self.items.len() - MAX_VISIBLE;
+            self.items.drain(..excess);
+        }
+    }
+
+    fn remove(&mut self, id: u64) {
+        self.items.retain(|e| e.id != id);
+    }
+}
+
+/// The stack plus the window height the page last asked for. The page asks for the stack on
+/// startup, so a notification sent before it finished loading is not lost.
 pub struct ToastState {
-    current: Mutex<Option<Toast>>,
+    stack: Mutex<Stack>,
     height: Mutex<f64>,
 }
 
 impl ToastState {
     pub fn new() -> Self {
-        ToastState { current: Mutex::new(None), height: Mutex::new(DEFAULT_HEIGHT) }
+        ToastState { stack: Mutex::new(Stack::default()), height: Mutex::new(DEFAULT_HEIGHT) }
     }
 }
 
@@ -67,28 +109,23 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Show a notification. Safe to call from any thread.
+/// Show a notification below the ones already on screen. Safe to call from any thread.
 pub fn show(app: &AppHandle, toast: Toast) {
     let Some(state) = app.try_state::<ToastState>() else { return };
-    *state.current.lock().unwrap() = Some(toast.clone());
+    let items = {
+        let mut stack = state.stack.lock().unwrap();
+        stack.push(toast);
+        stack.items.clone()
+    };
 
     let Some(window) = app.get_webview_window(LABEL) else { return };
-    let _ = window.emit(TOAST_EVENT, toast);
+    let _ = window.emit(TOASTS_EVENT, items);
     place(&window, *state.height.lock().unwrap());
     let _ = window.show();
 }
 
-pub fn hide(app: &AppHandle) {
-    if let Some(state) = app.try_state::<ToastState>() {
-        *state.current.lock().unwrap() = None;
-    }
-    if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.hide();
-    }
-}
-
 /// Size the window to `height` and anchor it to the bottom-right of the primary work area
-/// (the part of the screen not covered by the taskbar).
+/// (the part of the screen not covered by the taskbar), so the stack grows upward.
 fn place(window: &WebviewWindow, height: f64) {
     let _ = window.set_size(LogicalSize::new(WIDTH, height));
 
@@ -106,19 +143,30 @@ fn place(window: &WebviewWindow, height: f64) {
 }
 
 #[tauri::command]
-pub fn get_toast(state: tauri::State<'_, ToastState>) -> Option<Toast> {
-    state.current.lock().unwrap().clone()
+pub fn get_toasts(state: tauri::State<'_, ToastState>) -> Vec<Entry> {
+    state.stack.lock().unwrap().items.clone()
 }
 
+/// Remove one notification (it timed out or was closed). The window hides when none are left.
 #[tauri::command]
-pub fn dismiss_toast(app: AppHandle) {
-    hide(&app);
+pub fn dismiss_toast(app: AppHandle, state: tauri::State<'_, ToastState>, id: u64) {
+    let items = {
+        let mut stack = state.stack.lock().unwrap();
+        stack.remove(id);
+        stack.items.clone()
+    };
+    let Some(window) = app.get_webview_window(LABEL) else { return };
+    if items.is_empty() {
+        let _ = window.hide();
+    } else {
+        let _ = window.emit(TOASTS_EVENT, items);
+    }
 }
 
-/// Called by the page whenever its card changes height, so the window hugs the content.
+/// Called by the page whenever the stack changes height, so the window hugs the content.
 #[tauri::command]
 pub fn resize_toast(app: AppHandle, state: tauri::State<'_, ToastState>, height: f64) {
-    let height = height.clamp(40.0, 400.0);
+    let height = height.clamp(40.0, MAX_HEIGHT);
     *state.height.lock().unwrap() = height;
     if let Some(window) = app.get_webview_window(LABEL) {
         place(&window, height);
@@ -128,4 +176,51 @@ pub fn resize_toast(app: AppHandle, state: tauri::State<'_, ToastState>, height:
 #[tauri::command]
 pub fn copy_text(app: AppHandle, text: String) -> Result<(), String> {
     app.clipboard().write_text(text).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn toast(title: &str) -> Toast {
+        Toast { kind: Kind::Success, title: title.into(), body: String::new() }
+    }
+
+    fn titles(stack: &Stack) -> Vec<&str> {
+        stack.items.iter().map(|e| e.title.as_str()).collect()
+    }
+
+    #[test]
+    fn new_notifications_stack_below_the_old_ones() {
+        let mut stack = Stack::default();
+        stack.push(toast("message1"));
+        stack.push(toast("message2"));
+        stack.push(toast("message3"));
+        assert_eq!(titles(&stack), ["message1", "message2", "message3"]);
+    }
+
+    #[test]
+    fn a_fourth_notification_pushes_the_oldest_out() {
+        let mut stack = Stack::default();
+        for n in 1..=4 {
+            stack.push(toast(&format!("message{n}")));
+        }
+        assert_eq!(titles(&stack), ["message2", "message3", "message4"]);
+        stack.push(toast("message5"));
+        assert_eq!(titles(&stack), ["message3", "message4", "message5"]);
+    }
+
+    #[test]
+    fn dismissing_removes_only_that_one_and_ids_are_never_reused() {
+        let mut stack = Stack::default();
+        stack.push(toast("a"));
+        stack.push(toast("b"));
+        let first = stack.items[0].id;
+        stack.remove(first);
+        assert_eq!(titles(&stack), ["b"]);
+        stack.remove(first);
+        assert_eq!(titles(&stack), ["b"], "removing twice is harmless");
+        stack.push(toast("c"));
+        assert_ne!(stack.items[1].id, first);
+    }
 }
