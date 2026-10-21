@@ -177,10 +177,58 @@ fn search(
 
     let query = aliases.expand(&query);
     let plugins = registry.candidates();
+    let debug = debug_candidates();
     let apps = apps.entries();
     let usage = store.lock();
-    let candidates = plugins.iter().chain(apps.iter().map(|entry| &entry.candidate));
+    let candidates = plugins
+        .iter()
+        .chain(debug.iter())
+        .chain(apps.iter().map(|entry| &entry.candidate));
     catalog::rank(candidates, &query, &usage, state::unix_now())
+}
+
+/// Development only (not compiled into release builds): a command that sends four
+/// notifications, the fourth before the first one has timed out, to try out the notification stack.
+const DEBUG_TOAST_ID: &str = "debug:toast-stack";
+
+#[cfg(debug_assertions)]
+fn debug_candidates() -> Vec<catalog::Candidate> {
+    vec![catalog::Candidate {
+        id: DEBUG_TOAST_ID.to_string(),
+        kind: catalog::Kind::Plugin,
+        title: "Debug: toast stack".to_string(),
+        description: "Sends four notifications, the last one while the first is still showing".to_string(),
+        label: "toast stack".to_string(),
+        haystack: "toast stack debug".to_string(),
+        command_words: 0,
+        bias: 30,
+    }]
+}
+
+#[cfg(not(debug_assertions))]
+fn debug_candidates() -> Vec<catalog::Candidate> {
+    Vec::new()
+}
+
+/// Messages 1 to 4 at 0, 1, 2 and 3.5 seconds. A success notification stays for 5 seconds, so
+/// the fourth arrives while the first is still visible and pushes it out.
+fn send_debug_toasts(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut elapsed_ms = 0;
+        for (n, at_ms) in [(1, 0), (2, 1000), (3, 2000), (4, 3500)] {
+            std::thread::sleep(std::time::Duration::from_millis(at_ms - elapsed_ms));
+            elapsed_ms = at_ms;
+            toast::show(
+                &app,
+                Toast {
+                    kind: Kind::Success,
+                    title: format!("message{n}"),
+                    body: format!("Test notification {n} of 4."),
+                },
+            );
+        }
+    });
 }
 
 /// Id of the "run the last command" result.
@@ -222,6 +270,11 @@ fn run_command(
     query: String,
 ) {
     hide_launcher(&window);
+
+    if cfg!(debug_assertions) && id == DEBUG_TOAST_ID {
+        send_debug_toasts(&app);
+        return;
+    }
 
     // `!!` repeats the last command exactly as it was typed.
     let (id, query) = if id == RERUN_ID {
