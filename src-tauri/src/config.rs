@@ -1,6 +1,7 @@
 //! User settings, read from `%APPDATA%\KeyDeck\config.json`. The file is created with the
 //! defaults the first time KeyDeck starts, and every key is optional.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -13,12 +14,33 @@ pub const DEFAULT_HOTKEY: &str = "Alt+Space";
 pub struct Config {
     /// Global shortcut that toggles the launcher, e.g. `Alt+Space` or `Ctrl+Shift+K`.
     pub hotkey: String,
+    /// Short names for longer commands, e.g. `"dr": "docker restart"`. Typing `dr web` then runs
+    /// `docker restart web`.
+    pub aliases: BTreeMap<String, String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { hotkey: DEFAULT_HOTKEY.to_string() }
+        Config { hotkey: DEFAULT_HOTKEY.to_string(), aliases: BTreeMap::new() }
     }
+}
+
+/// The usable aliases (names lowercased, so they match however you type them) and a message for
+/// each one that was left out.
+pub fn alias_map(config: &Config) -> (HashMap<String, String>, Vec<String>) {
+    let mut map = HashMap::new();
+    let mut problems = Vec::new();
+    for (name, command) in &config.aliases {
+        let (key, command) = (name.trim().to_lowercase(), command.trim());
+        if key.is_empty() || key.contains(char::is_whitespace) || key.starts_with('>') {
+            problems.push(format!("Alias \"{name}\" is ignored: a name must be a single word."));
+        } else if command.is_empty() {
+            problems.push(format!("Alias \"{name}\" is ignored: it has no command."));
+        } else {
+            map.insert(key, command.to_string());
+        }
+    }
+    (map, problems)
 }
 
 /// A config plus anything the user should be told about it.
@@ -129,6 +151,24 @@ mod tests {
         assert!(loaded.warning.unwrap().contains("config.json"));
         // The broken file is left alone for the user to fix.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn aliases_are_read_cleaned_and_validated() {
+        let path = temp_file("aliases");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{ "aliases": { "DR": " docker restart ", "two words": "x", "empty": " ", "g": "g github" } }"#,
+        )
+        .unwrap();
+        let (map, problems) = alias_map(&load(&path).config);
+        assert_eq!(map.get("dr").map(String::as_str), Some("docker restart"));
+        assert_eq!(map.get("g").map(String::as_str), Some("g github"));
+        assert_eq!(map.len(), 2);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(alias_map(&Config::default()).0.is_empty());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

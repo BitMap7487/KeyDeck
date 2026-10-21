@@ -15,6 +15,7 @@ A global keystroke launcher for Windows, in the spirit of Spotlight and PowerToy
 - **App launcher:** Start Menu shortcuts, Microsoft Store apps and programs on `PATH` show up next to your plugins (`chrome`, `calc`, `vs code`). Programs on `PATH` take arguments (`code .`, `git status`) and rank below apps and plugins on equal matches. The list is built in the background at startup and refreshed every 10 minutes or so
 - **Frecency:** results you pick often and recently rank higher (picks fade with a 14-day half-life), and an empty box shows your top picks. Usage is kept in `%APPDATA%\KeyDeck\state.json`
 - **Command history:** `Up` in an empty box recalls the last command you ran, and `Up`/`Down` walk through older and newer ones. Typing `!!` offers to rerun the last command (press `Enter`)
+- **Aliases:** define short names for commands in `config.json` (`"dr": "docker restart"`)
 - Result list that grows the window downward, with `Up`/`Down` to select and `Enter` to run
 - `Enter` closes the launcher instantly and runs the plugin in the background; whatever it prints and returns is logged
 - Plugins are plain Node.js files, auto-loaded from a folder: no registration step. New and edited plugins are picked up automatically, even while the launcher is open
@@ -66,11 +67,16 @@ module.exports = {
 
 ```json
 {
-  "hotkey": "Alt+Space"
+  "hotkey": "Alt+Space",
+  "aliases": {
+    "dr": "docker restart",
+    "np": "notepad"
+  }
 }
 ```
 
 - **`hotkey`:** the global shortcut that opens the launcher, such as `Alt+Space` or `Ctrl+Shift+K`. It needs at least one modifier. An invalid value falls back to `Alt+Space` and says so.
+- **`aliases`:** short names for longer commands. With `"dr": "docker restart"`, typing `dr web` runs `docker restart web`. Only the first word is replaced, ignoring case, and a name must be a single word. Command history keeps what you typed (`dr web`).
 - Use **Reload config** in the tray menu to apply changes without restarting. A broken file never stops KeyDeck from starting; it falls back to the defaults and shows what is wrong.
 
 ## Getting started
@@ -151,7 +157,7 @@ How to read it: the **Done** section is what exists today. Each release has a go
 - [x] **Must: App launcher.** Index Start Menu shortcuts, UWP apps and `PATH` executables as built-in results. Without this KeyDeck only knows the commands you wrote yourself.
 - [x] **Must: Frecency ranking.** Boost results you pick often or recently, and show your top picks when the query is empty. This matters more than any single feature once there are hundreds of results.
 - [x] **Should: Command history.** `Up` in an empty box recalls the last query, and `!!` reruns the last command.
-- [ ] **Should: Aliases.** User-defined shortcuts in the config, such as `dr` for `docker restart`.
+- [x] **Should: Aliases.** User-defined shortcuts in the config, such as `dr` for `docker restart`.
 
 **Sprint 4: Plugins get capable**
 

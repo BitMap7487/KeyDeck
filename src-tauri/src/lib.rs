@@ -7,7 +7,8 @@ mod state;
 mod toast;
 mod tray;
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Mutex, RwLock};
 
 use apps::AppIndex;
 use catalog::SearchHit;
@@ -166,6 +167,7 @@ fn search(
     registry: State<'_, Registry>,
     apps: State<'_, AppIndex>,
     store: State<'_, Store>,
+    aliases: State<'_, Aliases>,
     query: String,
 ) -> Vec<SearchHit> {
     // `!!` offers to repeat the last command.
@@ -173,6 +175,7 @@ fn search(
         return store.lock().last_command().map(rerun_hit).into_iter().collect();
     }
 
+    let query = aliases.expand(&query);
     let plugins = registry.candidates();
     let apps = apps.entries();
     let usage = store.lock();
@@ -214,6 +217,7 @@ fn run_command(
     registry: State<'_, Registry>,
     apps: State<'_, AppIndex>,
     store: State<'_, Store>,
+    aliases: State<'_, Aliases>,
     id: String,
     query: String,
 ) {
@@ -226,9 +230,11 @@ fn run_command(
     } else {
         (id, query)
     };
+    // History keeps what was typed; the command itself runs with the alias expanded.
+    let expanded = aliases.expand(&query);
 
     if let Some(trigger) = id.strip_prefix(PLUGIN_ID_PREFIX) {
-        match registry.resolve(trigger, &query) {
+        match registry.resolve(trigger, &expanded) {
             Some((plugin, args)) => {
                 store.record(&id, &query);
                 registry.run(plugin, args, move |report| {
@@ -251,7 +257,7 @@ fn run_command(
     }
 
     // An app or program. Programs on PATH take the words after their name as arguments.
-    let (_, args) = query::split_query(1, &query);
+    let (_, args) = query::split_query(1, &expanded);
     match apps.launch(&id, &args) {
         Ok(()) => store.record(&id, &query),
         Err(message) => {
@@ -281,6 +287,15 @@ fn open_node_download() {
 #[tauri::command]
 fn hide(window: WebviewWindow) {
     hide_launcher(&window);
+}
+
+/// Aliases from config.json, names lowercased.
+struct Aliases(RwLock<HashMap<String, String>>);
+
+impl Aliases {
+    fn expand(&self, query: &str) -> String {
+        query::expand_alias(&self.0.read().unwrap(), query)
+    }
 }
 
 /// The shortcut that is currently registered, so it can be swapped when the config changes.
@@ -349,10 +364,21 @@ fn apply_hotkey(app: &AppHandle, text: &str) -> bool {
 /// Read config.json and apply it. When announce is set, a toast confirms a clean reload.
 pub(crate) fn reload_config(app: &AppHandle, announce: bool) {
     let loaded = config::load(&config::config_path());
-    let mut clean = loaded.warning.is_none();
-    if let Some(warning) = loaded.warning {
-        log::warn!("{warning}");
-        toast::show(app, Toast { kind: Kind::Warning, title: "Config problem".into(), body: warning });
+    let (aliases, alias_problems) = config::alias_map(&loaded.config);
+    if let Some(store) = app.try_state::<Aliases>() {
+        *store.0.write().unwrap() = aliases;
+    }
+
+    let warnings: Vec<String> = loaded.warning.into_iter().chain(alias_problems).collect();
+    let mut clean = warnings.is_empty();
+    if !clean {
+        for warning in &warnings {
+            log::warn!("{warning}");
+        }
+        toast::show(
+            app,
+            Toast { kind: Kind::Warning, title: "Config problem".into(), body: warnings.join("\n") },
+        );
     }
     clean &= apply_hotkey(app, &loaded.config.hotkey);
     if announce && clean {
@@ -392,6 +418,7 @@ pub fn run() {
             app.manage(registry);
             app.manage(AppIndex::new());
             app.manage(Store::load(state::state_path()));
+            app.manage(Aliases(RwLock::new(HashMap::new())));
             app.manage(ToastState::new());
             app.manage(ActiveHotkey(Mutex::new(None)));
 
