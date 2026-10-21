@@ -20,6 +20,8 @@ pub enum Kind {
     App,
     /// A program found on `PATH`.
     Exe,
+    /// "Run the last command" (`!!`).
+    History,
 }
 
 /// One thing that can be run.

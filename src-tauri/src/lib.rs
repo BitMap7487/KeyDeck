@@ -168,11 +168,35 @@ fn search(
     store: State<'_, Store>,
     query: String,
 ) -> Vec<SearchHit> {
+    // `!!` offers to repeat the last command.
+    if query::strip_command_prefix(&query) == "!!" {
+        return store.lock().last_command().map(rerun_hit).into_iter().collect();
+    }
+
     let plugins = registry.candidates();
     let apps = apps.entries();
     let usage = store.lock();
     let candidates = plugins.iter().chain(apps.iter().map(|entry| &entry.candidate));
     catalog::rank(candidates, &query, &usage, state::unix_now())
+}
+
+/// Id of the "run the last command" result.
+const RERUN_ID: &str = "history:last";
+
+fn rerun_hit(last: &state::HistoryEntry) -> SearchHit {
+    SearchHit {
+        id: RERUN_ID.to_string(),
+        kind: catalog::Kind::History,
+        title: "Run the last command".to_string(),
+        description: last.query.clone(),
+        label: "!!".to_string(),
+    }
+}
+
+/// What was typed for past commands, newest first, for `Up` in the empty input.
+#[tauri::command]
+fn get_history(store: State<'_, Store>) -> Vec<String> {
+    store.lock().recent_queries(50)
 }
 
 #[tauri::command]
@@ -195,10 +219,18 @@ fn run_command(
 ) {
     hide_launcher(&window);
 
+    // `!!` repeats the last command exactly as it was typed.
+    let (id, query) = if id == RERUN_ID {
+        let Some(last) = store.lock().last_command().cloned() else { return };
+        (last.id, last.query)
+    } else {
+        (id, query)
+    };
+
     if let Some(trigger) = id.strip_prefix(PLUGIN_ID_PREFIX) {
         match registry.resolve(trigger, &query) {
             Some((plugin, args)) => {
-                store.record(&id);
+                store.record(&id, &query);
                 registry.run(plugin, args, move |report| {
                     let toast = match (report.success, report.message) {
                         (true, Some(body)) => Toast { kind: Kind::Success, title: report.title, body },
@@ -221,7 +253,7 @@ fn run_command(
     // An app or program. Programs on PATH take the words after their name as arguments.
     let (_, args) = query::split_query(1, &query);
     match apps.launch(&id, &args) {
-        Ok(()) => store.record(&id),
+        Ok(()) => store.record(&id, &query),
         Err(message) => {
             log::error!("{message}");
             toast::show(&app, Toast { kind: Kind::Error, title: "Could not start".into(), body: message });
@@ -376,6 +408,7 @@ pub fn run() {
             search,
             get_status,
             run_command,
+            get_history,
             recheck_plugins,
             open_node_download,
             hide,

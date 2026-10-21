@@ -26,6 +26,9 @@ export default function App() {
     firstRun: false,
   })
   const [checking, setChecking] = useState(false)
+  // Command history: `Up` in the empty input recalls the last command, then `Up`/`Down` walk
+  // through older and newer ones. Typing leaves history.
+  const [history, setHistory] = useState<{ queries: string[]; index: number } | null>(null)
   // Bumped when the plugins folder changed, to re-run the current search.
   const [pluginsVersion, setPluginsVersion] = useState(0)
 
@@ -68,6 +71,7 @@ export default function App() {
     }
 
     const onHidden = () => {
+      setHistory(null)
       setQuery('')
       setResult({ query: '', hits: [] })
       setSelected(0)
@@ -147,6 +151,11 @@ export default function App() {
     if (hit) void invoke('run_command', { id: hit.id, query })
   }
 
+  const walkHistory = (queries: string[], index: number) => {
+    setHistory({ queries, index })
+    setQuery(queries[index])
+  }
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return
     switch (e.key) {
@@ -156,11 +165,30 @@ export default function App() {
         break
       case 'ArrowDown':
         e.preventDefault()
-        if (hasList) setSelected((s) => (s + 1) % hits.length)
+        if (history) {
+          if (history.index === 0) {
+            setHistory(null)
+            setQuery('')
+          } else {
+            walkHistory(history.queries, history.index - 1)
+          }
+        } else if (hasList) {
+          setSelected((s) => (s + 1) % hits.length)
+        }
         break
       case 'ArrowUp':
         e.preventDefault()
-        if (hasList) setSelected((s) => (s - 1 + hits.length) % hits.length)
+        if (history) {
+          if (history.index < history.queries.length - 1) {
+            walkHistory(history.queries, history.index + 1)
+          }
+        } else if (!active && selected === 0) {
+          invoke<string[]>('get_history')
+            .then((queries) => queries.length > 0 && walkHistory(queries, 0))
+            .catch(console.error)
+        } else if (hasList) {
+          setSelected((s) => (s - 1 + hits.length) % hits.length)
+        }
         break
       case 'Enter':
         e.preventDefault()
@@ -197,7 +225,10 @@ export default function App() {
             autoComplete="off"
             placeholder="Type a command or search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setHistory(null)
+              setQuery(e.target.value)
+            }}
             onKeyDown={onKeyDown}
             className="h-8 w-full bg-transparent font-mono text-base text-ink caret-accent outline-none placeholder:text-muted/60"
           />

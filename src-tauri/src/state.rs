@@ -1,5 +1,6 @@
 //! What KeyDeck remembers between runs, in `%APPDATA%\KeyDeck\state.json`: how often and how
-//! recently you picked each result (frecency), used to rank results and to show your top picks.
+//! recently you picked each result (frecency), used to rank results and to show your top picks,
+//! and the commands you ran (history), for recalling and repeating them.
 //!
 //! Kept apart from `config.json` because this file is written by KeyDeck, not by you.
 
@@ -19,6 +20,8 @@ const FORGET_BELOW: f64 = 0.05;
 const TOP_PICK_MIN: f64 = 0.3;
 /// The most a frecency boost can add to a fuzzy match score.
 const MAX_BOOST: f64 = 120.0;
+/// Commands remembered for history.
+const MAX_HISTORY: usize = 100;
 
 pub fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -44,10 +47,19 @@ struct Usage {
     last: u64,
 }
 
+/// A command that was run: which result, and what was typed to get it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub query: String,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
     usage: HashMap<String, Usage>,
+    /// Oldest first.
+    history: Vec<HistoryEntry>,
 }
 
 impl State {
@@ -69,6 +81,35 @@ impl State {
     pub fn record(&mut self, id: &str, now: u64) {
         let score = self.frecency(id, now) + 1.0;
         self.usage.insert(id.to_string(), Usage { score, last: now });
+    }
+
+    /// Remember a command that was run. Running the same thing twice in a row is kept once.
+    pub fn push_history(&mut self, id: &str, query: &str) {
+        let entry = HistoryEntry { id: id.to_string(), query: crate::query::strip_command_prefix(query).to_string() };
+        if entry.query.is_empty() || self.history.last() == Some(&entry) {
+            return;
+        }
+        self.history.push(entry);
+        if self.history.len() > MAX_HISTORY {
+            self.history.remove(0);
+        }
+    }
+
+    /// The command that was run last.
+    pub fn last_command(&self) -> Option<&HistoryEntry> {
+        self.history.last()
+    }
+
+    /// What was typed for past commands, newest first, each only once.
+    pub fn recent_queries(&self, limit: usize) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.history
+            .iter()
+            .rev()
+            .filter(|e| seen.insert(e.query.clone()))
+            .take(limit)
+            .map(|e| e.query.clone())
+            .collect()
     }
 
     /// Ids of the most used results, best first.
@@ -119,11 +160,12 @@ impl Store {
         self.state.lock().unwrap()
     }
 
-    /// Remember that `id` was picked, and save.
-    pub fn record(&self, id: &str) {
+    /// Remember that `id` was run with `query` typed, and save.
+    pub fn record(&self, id: &str, query: &str) {
         let now = unix_now();
         let mut state = self.lock();
         state.record(id, now);
+        state.push_history(id, query);
         state.forget_stale(now);
         if let Err(err) = save(&self.path, &state) {
             warn!("could not save {}: {err}", self.path.display());
@@ -204,18 +246,41 @@ mod tests {
         let path = dir.join("state.json");
 
         let store = Store::load(path.clone());
-        store.record("app:chrome");
-        store.record("app:chrome");
+        store.record("app:chrome", "chrome");
+        store.record("app:chrome", "chr");
         drop(store);
 
         let again = Store::load(path.clone());
         assert!(again.lock().frecency("app:chrome", unix_now()) > 1.9);
+        assert_eq!(again.lock().recent_queries(5), ["chr", "chrome"]);
 
         // An entry from long ago is dropped on the next save.
         again.lock().usage.insert("ancient".into(), Usage { score: 1.0, last: 1 });
-        again.record("app:other");
+        again.record("app:other", "other");
         assert!(!again.lock().usage.contains_key("ancient"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_keeps_order_skips_repeats_and_is_capped() {
+        let mut state = State::default();
+        assert!(state.last_command().is_none());
+        state.push_history("plugin:echo", "echo one");
+        state.push_history("plugin:echo", "echo one");
+        state.push_history("app:chrome", " chrome ");
+        state.push_history("plugin:echo", "echo one");
+        state.push_history("plugin:echo", "   ");
+
+        assert_eq!(state.last_command().unwrap().id, "plugin:echo");
+        // Newest first, and "echo one" appears once even though it was run twice.
+        assert_eq!(state.recent_queries(10), ["echo one", "chrome"]);
+        assert_eq!(state.recent_queries(1), ["echo one"]);
+
+        for i in 0..(MAX_HISTORY + 20) {
+            state.push_history("plugin:echo", &format!("echo {i}"));
+        }
+        assert_eq!(state.history.len(), MAX_HISTORY);
+        assert_eq!(state.last_command().unwrap().query, format!("echo {}", MAX_HISTORY + 19));
     }
 
     #[test]
