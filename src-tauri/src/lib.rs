@@ -310,6 +310,26 @@ fn run_command(
     }
 }
 
+/// Rebuild the list of apps and programs now, instead of waiting for it to age out. Takes a
+/// second or two, so it runs on a worker thread and reports when it is done.
+pub(crate) fn refresh_apps_now(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let Some(apps) = app.try_state::<AppIndex>() else { return };
+        apps.refresh_if_stale(std::time::Duration::ZERO);
+        let count = apps.entries().len();
+        let _ = app.emit(PLUGINS_CHANGED_EVENT, ());
+        toast::show(
+            &app,
+            Toast {
+                kind: Kind::Success,
+                title: "Apps refreshed".into(),
+                body: format!("{count} apps and programs found"),
+            },
+        );
+    });
+}
+
 /// Reload the plugins right now, e.g. after the user installed Node.js. Async, so the Node
 /// process it starts never blocks the main thread.
 #[tauri::command]

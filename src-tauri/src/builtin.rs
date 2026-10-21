@@ -25,7 +25,8 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("alias", "KeyDeck: Add alias", ALIAS_USAGE, "alias aliases shortcut shortcuts create add new"),
     ("unalias", "KeyDeck: Remove alias", UNALIAS_USAGE, "unalias remove delete rm shortcut shortcuts"),
     ("config", "KeyDeck: Open config file", "Hotkey and aliases, in Notepad", "config configuration settings preferences options hotkey open file"),
-    ("reload", "KeyDeck: Reload config", "Apply changes made to config.json", "reload refresh apply config configuration settings"),
+    ("reload", "KeyDeck: Reload config", "Apply changes made to config.json", "reload apply config configuration settings"),
+    ("refresh", "KeyDeck: Refresh apps", "Look for newly installed apps and programs now", "refresh rescan reindex update apps applications programs index"),
     ("plugins", "KeyDeck: Open plugins folder", "Where your plugins live", "plugins plugin folder directory open scripts"),
     ("logs", "KeyDeck: View logs", "Open the log folder", "logs log view open debug folder"),
     ("autostart", "KeyDeck: Toggle launch at login", "Start KeyDeck when Windows starts", "autostart startup login launch boot toggle"),
@@ -237,6 +238,7 @@ pub fn run(app: &AppHandle, name: &str, query: &str) {
         "unalias" => remove_alias(app, query),
         "config" => tray::open_config(),
         "reload" => crate::reload_config(app, true),
+        "refresh" => crate::refresh_apps_now(app),
         "plugins" => tray::open_plugins_folder(app),
         "logs" => tray::open_logs(app),
         "autostart" => tray::toggle_autostart(app),
@@ -374,6 +376,13 @@ mod tests {
         assert_eq!(find_named(all.iter(), "dr"), None);
         // KeyDeck's own commands are not "hidden" by an alias.
         assert_eq!(find_named(all.iter(), "quit"), None);
+    }
+
+    #[test]
+    fn refresh_is_found_by_its_own_words_and_not_confused_with_reload() {
+        assert_eq!(ids("refresh"), ["builtin:refresh"]);
+        assert_eq!(ids("rescan apps"), ["builtin:refresh"]);
+        assert_eq!(ids("reload"), ["builtin:reload"]);
     }
 
     #[test]
