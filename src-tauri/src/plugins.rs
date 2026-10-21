@@ -419,7 +419,7 @@ impl Registry {
 
     #[cfg(test)]
     fn search(&self, query: &str) -> Vec<crate::catalog::SearchHit> {
-        crate::catalog::rank(self.candidates().iter(), query)
+        crate::catalog::rank(self.candidates().iter(), query, &crate::state::State::default(), 0)
     }
 
     pub fn status(&self) -> Status {
@@ -490,7 +490,7 @@ mod tests {
 
     fn search_plugins(plugins: &[Plugin], query: &str) -> Vec<crate::catalog::SearchHit> {
         let candidates: Vec<_> = plugins.iter().map(Plugin::candidate).collect();
-        crate::catalog::rank(candidates.iter(), query)
+        crate::catalog::rank(candidates.iter(), query, &crate::state::State::default(), 0)
     }
 
     fn sample() -> Vec<Plugin> {

@@ -13,6 +13,7 @@ A global keystroke launcher for Windows, in the spirit of Spotlight and PowerToy
 - `Esc` hides the window
 - Fuzzy search (Rust, [`nucleo-matcher`](https://crates.io/crates/nucleo-matcher)) over your plugins, apps and programs, so `dckr rstrt` finds `docker restart`
 - **App launcher:** Start Menu shortcuts, Microsoft Store apps and programs on `PATH` show up next to your plugins (`chrome`, `calc`, `vs code`). Programs on `PATH` take arguments (`code .`, `git status`) and rank below apps and plugins on equal matches. The list is built in the background at startup and refreshed every 10 minutes or so
+- **Frecency:** results you pick often and recently rank higher (picks fade with a 14-day half-life), and an empty box shows your top picks. Usage is kept in `%APPDATA%\KeyDeck\state.json`
 - Result list that grows the window downward, with `Up`/`Down` to select and `Enter` to run
 - `Enter` closes the launcher instantly and runs the plugin in the background; whatever it prints and returns is logged
 - Plugins are plain Node.js files, auto-loaded from a folder: no registration step. New and edited plugins are picked up automatically, even while the launcher is open
@@ -147,7 +148,7 @@ How to read it: the **Done** section is what exists today. Each release has a go
 **Sprint 3: Finding things**
 
 - [x] **Must: App launcher.** Index Start Menu shortcuts, UWP apps and `PATH` executables as built-in results. Without this KeyDeck only knows the commands you wrote yourself.
-- [ ] **Must: Frecency ranking.** Boost results you pick often or recently, and show your top picks when the query is empty. This matters more than any single feature once there are hundreds of results.
+- [x] **Must: Frecency ranking.** Boost results you pick often or recently, and show your top picks when the query is empty. This matters more than any single feature once there are hundreds of results.
 - [ ] **Should: Command history.** `Up` in an empty box recalls the last query, and `!!` reruns the last command.
 - [ ] **Should: Aliases.** User-defined shortcuts in the config, such as `dr` for `docker restart`.
 

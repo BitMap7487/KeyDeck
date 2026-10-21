@@ -6,8 +6,11 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::Serialize;
 
 use crate::query::{split_query, strip_command_prefix};
+use crate::state::State;
 
 pub const MAX_RESULTS: usize = 50;
+/// How many top picks are shown when the input is empty.
+pub const TOP_PICKS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -60,10 +63,16 @@ impl Candidate {
     }
 }
 
-/// Fuzzy-match the query against every candidate, best first.
-pub fn rank<'a>(candidates: impl Iterator<Item = &'a Candidate>, query: &str) -> Vec<SearchHit> {
+/// Fuzzy-match the query against every candidate, best first. Results you pick often and
+/// recently get a boost (see `State::boost`). An empty query gives your top picks instead.
+pub fn rank<'a>(
+    candidates: impl Iterator<Item = &'a Candidate>,
+    query: &str,
+    usage: &State,
+    now: u64,
+) -> Vec<SearchHit> {
     if strip_command_prefix(query).is_empty() {
-        return Vec::new();
+        return top_picks(candidates, usage, now);
     }
 
     let mut matcher = Matcher::new(Config::DEFAULT);
@@ -79,12 +88,20 @@ pub fn rank<'a>(candidates: impl Iterator<Item = &'a Candidate>, query: &str) ->
             // `docker restart`.
             let pattern = Pattern::parse(&command, CaseMatching::Ignore, Normalization::Smart);
             let score = pattern.score(Utf32Str::new(&c.haystack, &mut buf), &mut matcher)?;
-            Some((i64::from(score) + i64::from(c.bias), c))
+            Some((i64::from(score) + i64::from(c.bias) + usage.boost(&c.id, now), c))
         })
         .collect();
 
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
     scored.into_iter().take(MAX_RESULTS).map(|(_, c)| c.hit()).collect()
+}
+
+/// The results you use most, for an empty input.
+fn top_picks<'a>(candidates: impl Iterator<Item = &'a Candidate>, usage: &State, now: u64) -> Vec<SearchHit> {
+    let by_id: std::collections::HashMap<&str, &Candidate> =
+        candidates.map(|c| (c.id.as_str(), c)).collect();
+    // Ids of things that were uninstalled or removed are simply not found.
+    usage.top(now, TOP_PICKS * 2).iter().filter_map(|id| by_id.get(id.as_str())).take(TOP_PICKS).map(|c| c.hit()).collect()
 }
 
 #[cfg(test)]
@@ -108,6 +125,10 @@ mod tests {
         hits.iter().map(|h| h.id.as_str()).collect()
     }
 
+    fn search<'a>(all: impl Iterator<Item = &'a Candidate>, query: &str) -> Vec<SearchHit> {
+        rank(all, query, &State::default(), 0)
+    }
+
     #[test]
     fn plugins_win_ties_and_path_programs_lose_them() {
         let all = [
@@ -115,7 +136,7 @@ mod tests {
             candidate("app:code", Kind::App, "Code", "Code", 0, 0),
             candidate("plugin:code", Kind::Plugin, "Code", "code Code", 1, 30),
         ];
-        assert_eq!(ids(&rank(all.iter(), "code")), ["plugin:code", "app:code", "exe:code"]);
+        assert_eq!(ids(&search(all.iter(), "code")), ["plugin:code", "app:code", "exe:code"]);
     }
 
     #[test]
@@ -124,16 +145,61 @@ mod tests {
             candidate("app:visual studio code", Kind::App, "Visual Studio Code", "Visual Studio Code", 0, 0),
             candidate("exe:git", Kind::Exe, "git", "git", 1, -40),
         ];
-        assert_eq!(ids(&rank(all.iter(), "vs code")), ["app:visual studio code"]);
+        assert_eq!(ids(&search(all.iter(), "vs code")), ["app:visual studio code"]);
         // The word after a one-word command is an argument, so `git status` still finds git.
-        assert_eq!(ids(&rank(all.iter(), "git status")), ["exe:git"]);
+        assert_eq!(ids(&search(all.iter(), "git status")), ["exe:git"]);
     }
 
     #[test]
     fn empty_and_unmatched_queries_return_nothing() {
         let all = [candidate("app:a", Kind::App, "Alpha", "Alpha", 0, 0)];
         for query in ["", "   ", ">", "zzzqqq"] {
-            assert!(rank(all.iter(), query).is_empty(), "query {query:?}");
+            assert!(search(all.iter(), query).is_empty(), "query {query:?}");
         }
+    }
+
+    #[test]
+    fn frequently_used_results_rise_but_cannot_beat_a_much_better_match() {
+        let all = [
+            candidate("app:notepad", Kind::App, "Notepad", "Notepad", 0, 0),
+            candidate("app:annotator", Kind::App, "Annotate Studio", "Annotate Studio", 0, 0),
+            candidate("app:calendar", Kind::App, "Calendar", "Calendar", 0, 0),
+        ];
+        let now = 1_000_000;
+        // Nothing used yet: the tighter match comes first.
+        assert_eq!(ids(&rank(all.iter(), "note", &State::default(), now))[0], "app:notepad");
+
+        let mut usage = State::default();
+        for _ in 0..8 {
+            usage.record("app:annotator", now);
+        }
+        assert_eq!(ids(&rank(all.iter(), "note", &usage, now))[0], "app:annotator");
+
+        // Heavy use of something that does not match at all changes nothing.
+        for _ in 0..50 {
+            usage.record("app:calendar", now);
+        }
+        assert!(!ids(&rank(all.iter(), "note", &usage, now)).contains(&"app:calendar"));
+    }
+
+    #[test]
+    fn empty_query_shows_top_picks_that_still_exist() {
+        let all = [
+            candidate("app:a", Kind::App, "Alpha", "Alpha", 0, 0),
+            candidate("app:b", Kind::App, "Beta", "Beta", 0, 0),
+        ];
+        let now = 1_000_000;
+        let mut usage = State::default();
+        usage.record("app:a", now);
+        usage.record("app:b", now);
+        usage.record("app:b", now);
+        usage.record("app:uninstalled", now);
+        usage.record("app:uninstalled", now);
+        usage.record("app:uninstalled", now);
+
+        let hits = rank(all.iter(), "", &usage, now);
+        assert_eq!(ids(&hits), ["app:b", "app:a"]);
+        assert_eq!(ids(&rank(all.iter(), " > ", &usage, now)), ["app:b", "app:a"]);
+        assert!(rank(all.iter(), "", &State::default(), now).is_empty());
     }
 }

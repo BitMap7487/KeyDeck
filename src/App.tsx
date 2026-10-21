@@ -31,14 +31,14 @@ export default function App() {
 
   // A lone ">" (command mode marker) is not a search.
   const active = query.replace(/^\s*>/, '').trim().length > 0
-  const hits = active ? result.hits : []
+  // With an empty input Rust returns your most used results.
+  const hits = result.hits
   const showEmpty = active && result.query === query && hits.length === 0
   const hasList = hits.length > 0
 
   // Fuzzy search runs in Rust. Stale responses are dropped; the previous list stays visible
   // until the new one arrives, so the list doesn't flicker while typing.
   useEffect(() => {
-    if (!active) return
     let stale = false
     invoke<Hit[]>('search', { query })
       .then((found) => {
@@ -50,7 +50,7 @@ export default function App() {
     return () => {
       stale = true
     }
-  }, [query, active, pluginsVersion])
+  }, [query, pluginsVersion])
 
   // Window focus, pop-in animation, and reset-on-hide.
   useEffect(() => {
@@ -90,6 +90,8 @@ export default function App() {
     const unlistenShown = win.listen('keydeck://shown', () => {
       onShown()
       loadStatus()
+      // Re-run the search: with an empty input it lists the top picks, which change with use.
+      setPluginsVersion((v) => v + 1)
     })
     const unlistenHidden = win.listen('keydeck://hidden', onHidden)
     const unlistenPlugins = win.listen('keydeck://plugins-changed', onPluginsChanged)
@@ -202,6 +204,11 @@ export default function App() {
         </div>
 
         {/* Results */}
+        {hasList && !active && result.query === query && (
+          <p className="mt-2 px-3 text-[11px] font-semibold tracking-[0.14em] text-muted uppercase">
+            Frequently used
+          </p>
+        )}
         {hasList && (
           <ResultList
             id={listId}

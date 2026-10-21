@@ -3,6 +3,7 @@ mod catalog;
 mod config;
 mod plugins;
 mod query;
+mod state;
 mod toast;
 mod tray;
 
@@ -11,6 +12,7 @@ use std::sync::Mutex;
 use apps::AppIndex;
 use catalog::SearchHit;
 use plugins::{PLUGIN_ID_PREFIX, Registry, Status};
+use state::Store;
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent,
 };
@@ -160,10 +162,17 @@ fn watch_plugins(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn search(registry: State<'_, Registry>, apps: State<'_, AppIndex>, query: String) -> Vec<SearchHit> {
+fn search(
+    registry: State<'_, Registry>,
+    apps: State<'_, AppIndex>,
+    store: State<'_, Store>,
+    query: String,
+) -> Vec<SearchHit> {
     let plugins = registry.candidates();
     let apps = apps.entries();
-    catalog::rank(plugins.iter().chain(apps.iter().map(|entry| &entry.candidate)), &query)
+    let usage = store.lock();
+    let candidates = plugins.iter().chain(apps.iter().map(|entry| &entry.candidate));
+    catalog::rank(candidates, &query, &usage, state::unix_now())
 }
 
 #[tauri::command]
@@ -180,6 +189,7 @@ fn run_command(
     window: WebviewWindow,
     registry: State<'_, Registry>,
     apps: State<'_, AppIndex>,
+    store: State<'_, Store>,
     id: String,
     query: String,
 ) {
@@ -188,6 +198,7 @@ fn run_command(
     if let Some(trigger) = id.strip_prefix(PLUGIN_ID_PREFIX) {
         match registry.resolve(trigger, &query) {
             Some((plugin, args)) => {
+                store.record(&id);
                 registry.run(plugin, args, move |report| {
                     let toast = match (report.success, report.message) {
                         (true, Some(body)) => Toast { kind: Kind::Success, title: report.title, body },
@@ -209,9 +220,12 @@ fn run_command(
 
     // An app or program. Programs on PATH take the words after their name as arguments.
     let (_, args) = query::split_query(1, &query);
-    if let Err(message) = apps.launch(&id, &args) {
-        log::error!("{message}");
-        toast::show(&app, Toast { kind: Kind::Error, title: "Could not start".into(), body: message });
+    match apps.launch(&id, &args) {
+        Ok(()) => store.record(&id),
+        Err(message) => {
+            log::error!("{message}");
+            toast::show(&app, Toast { kind: Kind::Error, title: "Could not start".into(), body: message });
+        }
     }
 }
 
@@ -345,6 +359,7 @@ pub fn run() {
             registry.init();
             app.manage(registry);
             app.manage(AppIndex::new());
+            app.manage(Store::load(state::state_path()));
             app.manage(ToastState::new());
             app.manage(ActiveHotkey(Mutex::new(None)));
 
