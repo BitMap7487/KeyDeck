@@ -12,7 +12,7 @@ A global keystroke launcher for Windows, in the spirit of Spotlight and PowerToy
 - Search input is focused as soon as the window appears
 - `Esc` hides the window
 - Fuzzy search (Rust, [`nucleo-matcher`](https://crates.io/crates/nucleo-matcher)) over your plugins, apps and programs, so `dckr rstrt` finds `docker restart`
-- **App launcher:** Start Menu shortcuts, Microsoft Store apps and programs on `PATH` show up next to your plugins (`chrome`, `calc`, `vs code`). Programs on `PATH` take arguments (`code .`, `git status`) and rank below apps and plugins on equal matches. The list is built in the background at startup and refreshed every 10 minutes or so
+- **App launcher:** Start Menu shortcuts, Microsoft Store apps and programs on `PATH` show up next to your plugins (`chrome`, `calc`, `vs code`). Programs on `PATH` take arguments (`code .`, `git status`) and rank below apps and plugins on equal matches, and at most three are listed per search (turn them off or hide some in `config.json`). The list is built in the background at startup and refreshed every 10 minutes or so
 - **Frecency:** results you pick often and recently rank higher (picks fade with a 14-day half-life), and an empty box shows your top picks. Usage is kept in `%APPDATA%\KeyDeck\state.json`
 - **Command history:** `Up` in an empty box recalls the last command you ran, and `Up`/`Down` walk through older and newer ones. Typing `!!` offers to rerun the last command (press `Enter`)
 - **Aliases:** define short names for commands in `config.json` (`"dr": "docker restart"`), or manage them from the launcher: `alias dr docker restart` adds one and `unalias dr` removes it. Type `aliases` to list them (add words to narrow the list); pressing `Enter` on one runs it. If a new alias has the same name as a plugin, app or program, the confirmation warns that it now hides it
@@ -72,12 +72,16 @@ module.exports = {
   "aliases": {
     "dr": "docker restart",
     "np": "notepad"
-  }
+  },
+  "pathPrograms": true,
+  "hide": ["git-*"]
 }
 ```
 
 - **`hotkey`:** the global shortcut that opens the launcher, such as `Alt+Space` or `Ctrl+Shift+K`. It needs at least one modifier. An invalid value falls back to `Alt+Space` and says so.
 - **`aliases`:** short names for longer commands. With `"dr": "docker restart"`, typing `dr web` runs `docker restart web`. Only the first word is replaced, ignoring case, and a name must be a single word. Command history keeps what you typed (`dr web`). The built-in `alias <name> <command>` command writes the alias into `config.json` for you (keeping everything else in the file) and applies it at once.
+- **`pathPrograms`:** set to `false` to leave programs found on `PATH` (`git`, `ping`, ...) out of the results entirely. Default `true`.
+- **`hide`:** names of apps and programs to never show, not case-sensitive. `*` matches any run of characters and `?` one character, so `"git-*"` hides `git-gui` and `git-lfs`, and `"Discord"` hides exactly that app. Plugins and KeyDeck's own commands are never hidden.
 - The log shows the hotkey and the number of aliases loaded at startup, and **Reload config** shows them in a notification. Use **Reload config** in the tray menu to apply changes without restarting. A broken file never stops KeyDeck from starting; it falls back to the defaults and shows what is wrong.
 
 ## Getting started

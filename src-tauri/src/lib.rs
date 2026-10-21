@@ -2,6 +2,7 @@ mod apps;
 mod builtin;
 mod catalog;
 mod config;
+mod filter;
 mod plugins;
 mod query;
 mod state;
@@ -169,6 +170,7 @@ fn search_all(
     apps: &AppIndex,
     store: &Store,
     aliases: &Aliases,
+    filters: &Filters,
     query: &str,
 ) -> Vec<SearchHit> {
     // `!!` offers to repeat the last command.
@@ -184,11 +186,12 @@ fn search_all(
     let plugins = registry.candidates();
     let builtins = builtin::candidates(&query, &aliases.0.read().unwrap());
     let apps = apps.entries();
+    let filters = filters.0.read().unwrap();
     let usage = store.lock();
     let candidates = plugins
         .iter()
         .chain(builtins.iter())
-        .chain(apps.iter().map(|entry| &entry.candidate));
+        .chain(apps.iter().map(|entry| &entry.candidate).filter(|c| filters.allows(c)));
     catalog::rank(candidates, &query, &usage, state::unix_now())
 }
 
@@ -198,9 +201,10 @@ fn search(
     apps: State<'_, AppIndex>,
     store: State<'_, Store>,
     aliases: State<'_, Aliases>,
+    filters: State<'_, Filters>,
     query: String,
 ) -> Vec<SearchHit> {
-    search_all(&registry, &apps, &store, &aliases, &query)
+    search_all(&registry, &apps, &store, &aliases, &filters, &query)
 }
 
 /// Id of the "run the last command" result.
@@ -238,6 +242,7 @@ fn run_command(
     apps: State<'_, AppIndex>,
     store: State<'_, Store>,
     aliases: State<'_, Aliases>,
+    filters: State<'_, Filters>,
     id: String,
     query: String,
 ) {
@@ -248,7 +253,7 @@ fn run_command(
         return;
     }
     let (id, query) = if let Some(name) = id.strip_prefix(builtin::ALIAS_ROW_PREFIX) {
-        match search_all(&registry, &apps, &store, &aliases, name).into_iter().next() {
+        match search_all(&registry, &apps, &store, &aliases, &filters, name).into_iter().next() {
             Some(hit) => (hit.id, name.to_string()),
             None => {
                 let body = format!("The alias {name} does not match anything you can run.");
@@ -361,6 +366,9 @@ impl Aliases {
     }
 }
 
+/// Which apps and programs from config.json are left out of the results.
+struct Filters(RwLock<filter::FilterSet>);
+
 /// The shortcut that is currently registered, so it can be swapped when the config changes.
 struct ActiveHotkey(Mutex<Option<Shortcut>>);
 
@@ -429,6 +437,10 @@ pub(crate) fn reload_config(app: &AppHandle, announce: bool) {
     let loaded = config::load(&config::config_path());
     let (aliases, alias_problems) = config::alias_map(&loaded.config);
     let alias_count = aliases.len();
+    if let Some(filters) = app.try_state::<Filters>() {
+        *filters.0.write().unwrap() =
+            filter::FilterSet::new(loaded.config.path_programs, &loaded.config.hide);
+    }
     if let Some(store) = app.try_state::<Aliases>() {
         *store.0.write().unwrap() = aliases;
     }
@@ -493,6 +505,7 @@ pub fn run() {
             app.manage(AppIndex::new());
             app.manage(Store::load(state::state_path()));
             app.manage(Aliases(RwLock::new(HashMap::new())));
+            app.manage(Filters(RwLock::new(filter::FilterSet::default())));
             app.manage(ToastState::new());
             app.manage(ActiveHotkey(Mutex::new(None)));
 

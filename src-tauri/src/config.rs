@@ -17,11 +17,22 @@ pub struct Config {
     /// Short names for longer commands, e.g. `"dr": "docker restart"`. Typing `dr web` then runs
     /// `docker restart web`.
     pub aliases: BTreeMap<String, String>,
+    /// Offer programs found on `PATH` (like `git` or `ping`) next to your apps. Turn off if they
+    /// get in the way.
+    pub path_programs: bool,
+    /// Names of apps and programs to leave out of the results. `*` matches any run of
+    /// characters, e.g. `"git-*"`. Not case-sensitive.
+    pub hide: Vec<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { hotkey: DEFAULT_HOTKEY.to_string(), aliases: BTreeMap::new() }
+        Config {
+            hotkey: DEFAULT_HOTKEY.to_string(),
+            aliases: BTreeMap::new(),
+            path_programs: true,
+            hide: Vec::new(),
+        }
     }
 }
 
@@ -318,6 +329,22 @@ mod tests {
 
         std::fs::write(&path, r#"{ "aliases": 5 }"#).unwrap();
         assert!(set_alias(&path, "dr", "x").unwrap_err().contains("must be an object"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn path_programs_and_hide_default_to_showing_everything() {
+        let path = temp_file("filters");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        let config = load(&path).config;
+        assert!(config.path_programs);
+        assert!(config.hide.is_empty());
+
+        std::fs::write(&path, r#"{ "pathPrograms": false, "hide": ["git-*", "Discord"] }"#).unwrap();
+        let config = load(&path).config;
+        assert!(!config.path_programs);
+        assert_eq!(config.hide, ["git-*", "Discord"]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

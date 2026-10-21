@@ -9,6 +9,9 @@ use crate::query::{split_query, strip_command_prefix};
 use crate::state::State;
 
 pub const MAX_RESULTS: usize = 50;
+/// The most programs from `PATH` shown in one result list. There are hundreds of them, and the
+/// fourth `git-something` is almost never what you wanted.
+pub const MAX_PROGRAM_RESULTS: usize = 3;
 /// How many top picks are shown when the input is empty.
 pub const TOP_PICKS: usize = 6;
 
@@ -107,7 +110,20 @@ pub fn rank<'a>(
         .collect();
 
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
-    scored.into_iter().take(MAX_RESULTS).map(|(_, c)| c.hit()).collect()
+
+    let mut programs = 0;
+    scored
+        .into_iter()
+        .filter(|(_, c)| {
+            if c.kind != Kind::Exe {
+                return true;
+            }
+            programs += 1;
+            programs <= MAX_PROGRAM_RESULTS
+        })
+        .take(MAX_RESULTS)
+        .map(|(_, c)| c.hit())
+        .collect()
 }
 
 /// Every word of `command` must be the start of some word of `haystack`, ignoring case. A word
@@ -189,6 +205,24 @@ mod tests {
         assert_eq!(ids(&hits).len(), 3);
         // Scattered letters are not enough for a strict candidate.
         assert_eq!(ids(&rank(all.iter(), "cfg", &usage, 0)), ["app:config tool", "plugin:config"]);
+    }
+
+    #[test]
+    fn only_a_few_programs_from_path_are_listed_but_apps_are_not_capped() {
+        let mut all: Vec<Candidate> = ["git", "git-gui", "git-lfs", "git-shell", "git-bash", "git-cmd"]
+            .iter()
+            .map(|n| candidate(&format!("exe:{n}"), Kind::Exe, n, n, 1, -40))
+            .collect();
+        for n in ["Gitter", "GitHub Desktop", "Git Extensions", "GitKraken", "Gitea"] {
+            all.push(candidate(&format!("app:{n}"), Kind::App, n, n, 0, 0));
+        }
+        let hits = search(all.iter(), "git");
+        let programs = hits.iter().filter(|h| h.kind == Kind::Exe).count();
+        let apps = hits.iter().filter(|h| h.kind == Kind::App).count();
+        assert_eq!(programs, MAX_PROGRAM_RESULTS);
+        assert_eq!(apps, 5);
+        // The best-matching programs are the ones kept.
+        assert!(ids(&hits).contains(&"exe:git"));
     }
 
     #[test]
