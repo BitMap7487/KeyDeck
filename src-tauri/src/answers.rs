@@ -1,5 +1,6 @@
 //! Quick answers: sums (`12 * (3 + 4)`) and unit conversions (`10 km to mi`) are answered as a
-//! result row while you type. `Enter` copies the answer.
+//! result row while you type. `Enter` copies the answer. A comma works as the decimal point
+//! (`2,5 * 4`), and then the answer is written with a comma too.
 
 use crate::catalog::{Kind, SearchHit};
 use crate::query::strip_command_prefix;
@@ -9,13 +10,18 @@ pub const ID_PREFIX: &str = "answer:";
 /// The answer row for the query, if it is a sum or a conversion.
 pub fn answer(query: &str) -> Option<SearchHit> {
     let text = strip_command_prefix(query);
+    let comma = text.contains(',');
+    let local = |value: f64| {
+        let text = format_number(value);
+        if comma { text.replace('.', ",") } else { text }
+    };
     let (value, shown) = if let Some(value) = calculate(text) {
-        let value = format_number(value);
+        let value = local(value);
         (value.clone(), format!("{text} = {value}"))
     } else {
         let (value, from, to) = convert(text)?;
-        let value = format_number(value);
-        (value.clone(), format!("{} {from} = {value} {to}", format_number(number_prefix(text)?.0)))
+        let value = local(value);
+        (value.clone(), format!("{} {from} = {value} {to}", local(number_prefix(text)?.0)))
     };
     Some(SearchHit {
         id: format!("{ID_PREFIX}{value}"),
@@ -44,6 +50,14 @@ pub fn format_number(value: f64) -> String {
     if text == "-0" { "0".to_string() } else { text }
 }
 
+/// `2.5` or `2,5`, but not both kinds of separator in one number.
+fn parse_number(text: &str) -> Option<f64> {
+    if text.contains('.') && text.contains(',') {
+        return None;
+    }
+    text.replace(',', ".").parse().ok()
+}
+
 fn trim_zeros(text: &str) -> String {
     if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text.to_string() }
 }
@@ -68,13 +82,13 @@ fn tokens(text: &str) -> Option<Vec<Token>> {
             c if c.is_whitespace() => {
                 chars.next();
             }
-            '0'..='9' | '.' => {
+            '0'..='9' | '.' | ',' => {
                 let mut number = String::new();
-                while let Some(&d) = chars.peek().filter(|d| d.is_ascii_digit() || **d == '.') {
+                while let Some(&d) = chars.peek().filter(|d| d.is_ascii_digit() || **d == '.' || **d == ',') {
                     number.push(d);
                     chars.next();
                 }
-                out.push(Token::Number(number.parse().ok()?));
+                out.push(Token::Number(parse_number(&number)?));
             }
             '+' | '-' | '*' | '/' | '^' => {
                 out.push(Token::Op(c));
@@ -303,9 +317,9 @@ fn from_kelvin(unit: Unit, kelvin: f64) -> f64 {
 fn number_prefix(text: &str) -> Option<(f64, &str)> {
     let text = text.trim_start();
     let digits = text.strip_prefix('-').unwrap_or(text);
-    let len = digits.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(digits.len());
+    let len = digits.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ',')).unwrap_or(digits.len());
     let end = text.len() - digits.len() + len;
-    let value: f64 = text[..end].parse().ok()?;
+    let value = parse_number(&text[..end])?;
     Some((value, text[end..].trim_start()))
 }
 
@@ -388,6 +402,20 @@ mod tests {
         let sum = answer("2+2").unwrap();
         assert!(sum.description.starts_with("2+2 = 4"), "{}", sum.description);
         assert_eq!(sum.kind, Kind::Answer);
+    }
+
+    #[test]
+    fn a_comma_is_a_decimal_point_and_the_answer_keeps_it() {
+        assert_eq!(value("2,5 * 4").as_deref(), Some("10"));
+        assert_eq!(value("0,1 + 0,2").as_deref(), Some("0,3"));
+        assert_eq!(value("10 / 4,0").as_deref(), Some("2,5"));
+        assert_eq!(value("1,5 km to m").as_deref(), Some("1500"));
+        assert_eq!(value("2,5 kg to lb").as_deref(), Some("5,511556555"));
+        assert_eq!(answer("1,5 km to m").unwrap().description, "1,5 km = 1500 m \u{00b7} Enter to copy");
+        assert_eq!(answer("0,1 + 0,2").unwrap().id, "answer:0,3");
+        for query in ["1,5.2 + 1", "1,2,3 + 1", ", + 1"] {
+            assert_eq!(value(query), None, "{query}");
+        }
     }
 
     #[test]

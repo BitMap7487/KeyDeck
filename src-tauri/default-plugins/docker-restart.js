@@ -6,10 +6,15 @@ const run = promisify(execFile);
 module.exports = {
     trigger: 'docker restart',
     title: 'Docker: Restart containers',
-    description: 'Restart every running container',
+    description: 'Restart the containers you name, or every running one',
+    args: [{ name: 'containers', rest: true, optional: true }],
 
-    execute: async () => {
+    execute: async (args) => {
         try {
+            if (args.length > 0) {
+                await run('docker', ['restart', ...args]);
+                return { success: true, output: `Restarted ${args.join(', ')}` };
+            }
             const { stdout } = await run('docker', ['ps', '-q']);
             const ids = stdout.split(/\s+/).filter(Boolean);
             if (ids.length === 0) {

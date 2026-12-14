@@ -2,6 +2,7 @@ module.exports = {
     trigger: 'echo',
     title: 'Echo Command',
     description: 'Returns whatever text you type after the trigger',
+    args: [{ name: 'text', rest: true, optional: true }],
 
     execute: async (args) => {
         const input = args.join(' ');

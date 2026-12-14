@@ -24,6 +24,7 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
+      - run: npm run lint
       - run: npm run build
       - run: cargo test --locked
         working-directory: src-tauri
@@ -32,6 +33,6 @@ jobs:
         with:
           name: KeyDeck-windows
           path: |
-            src-tauri/target/release/app.exe
+            src-tauri/target/release/*.exe
             src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error

@@ -1,10 +1,10 @@
 [package]
 name = "app"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
-license = ""
-repository = ""
+description = "Keyboard launcher for Windows with Node.js plugins"
+authors = ["BitMap7487"]
+license = "MIT"
+repository = "https://github.com/BitMap7487/KeyDeck"
 edition = "2024"
 rust-version = "1.90"
 
