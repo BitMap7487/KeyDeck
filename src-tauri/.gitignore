@@ -2,3 +2,6 @@
 # will have compiled files and executables
 /target/
 /gen/schemas
+
+# Node.js for the installer, downloaded by the build
+/node/

@@ -192,8 +192,28 @@ fn fingerprint(dir: &Path) -> u64 {
 // Talking to the Node runner
 // ---------------------------------------------------------------------------------------------
 
+const NODE_EXE: &str = if cfg!(windows) { "node.exe" } else { "node" };
+
+/// The Node.js that runs plugins: the one installed on this PC if it is on `PATH`, otherwise the
+/// one the installer puts next to KeyDeck.exe (`node\node.exe`).
+fn node_program() -> PathBuf {
+    let path_dirs: Vec<PathBuf> =
+        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("node").join(NODE_EXE)));
+    pick_node(&path_dirs, bundled)
+}
+
+/// Plain `node` when it is on `PATH` or when there is nothing else, so a missing Node.js still
+/// fails to start and the launcher explains how to get it.
+fn pick_node(path_dirs: &[PathBuf], bundled: Option<PathBuf>) -> PathBuf {
+    if path_dirs.iter().any(|dir| dir.join(NODE_EXE).is_file()) {
+        return PathBuf::from("node");
+    }
+    bundled.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from("node"))
+}
+
 fn node_command(plugins_dir: &Path) -> Command {
-    let mut cmd = Command::new("node");
+    let mut cmd = Command::new(node_program());
     cmd.arg(runner_path(plugins_dir))
         .env("KEYDECK_PLUGINS_DIR", plugins_dir)
         .stdin(Stdio::null());
@@ -420,7 +440,7 @@ impl Registry {
         if plugins.is_empty() && problems.is_empty() {
             problems.push(format!("No plugins found. Add .js files to {}", self.dir.display()));
         }
-        info!("loaded {} plugin(s) from {}", plugins.len(), self.dir.display());
+        info!("loaded {} plugin(s) from {} with {}", plugins.len(), self.dir.display(), node_program().display());
         for problem in &problems {
             warn!("plugin problem: {problem}");
         }
@@ -671,6 +691,25 @@ mod tests {
         assert!(report.success);
         assert_eq!(report.message.as_deref(), Some("done"));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn installed_node_comes_first_and_the_bundled_one_is_the_fallback() {
+        let root = std::env::temp_dir().join(format!("keydeck-node-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (on_path, install) = (root.join("nodejs"), root.join("KeyDeck").join("node"));
+        std::fs::create_dir_all(&on_path).unwrap();
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(on_path.join(NODE_EXE), "").unwrap();
+        let bundled = install.join(NODE_EXE);
+        std::fs::write(&bundled, "").unwrap();
+        let empty = root.join("empty");
+
+        assert_eq!(pick_node(&[empty.clone(), on_path.clone()], Some(bundled.clone())), PathBuf::from("node"));
+        assert_eq!(pick_node(&[empty.clone()], Some(bundled.clone())), bundled);
+        assert_eq!(pick_node(&[empty.clone()], Some(root.join("missing.exe"))), PathBuf::from("node"));
+        assert_eq!(pick_node(&[], None), PathBuf::from("node"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

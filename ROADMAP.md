@@ -65,7 +65,7 @@ How to read it: the **Done** section is what exists today. Each release has a go
 **Sprint 5: Packaging**
 
 - [ ] **Must: Installer and portable `.exe`.** Produced by `tauri build` in CI, with a versioned release.
-- [ ] **Must: Decide on the Node.js dependency.** Either bundle a Node binary or move to a single-binary runtime such as Deno or Bun. Requiring a separate Node install is the most likely first-run failure for anyone else.
+- [x] **Must: Decide on the Node.js dependency.** Decided: the installer bundles the current Node.js LTS, which is used only when no Node.js is installed. Plugins and the SDK stay exactly as they are. Deno or Bun would be just as big and less compatible, and an engine inside Rust would take away what plugins need (files, processes).
 - [ ] **Should: Auto-update** through the Tauri updater.
 - [ ] **Should: Settings GUI.** Hotkey, enable/disable individual plugins, launch at login. Builds on the config file from Sprint 2.
 

@@ -28,7 +28,19 @@ jobs:
       - run: npm run build
       - run: cargo test --locked
         working-directory: src-tauri
-      - run: npm run tauri build -- --bundles nsis
+      - name: Download Node.js for the installer
+        shell: pwsh
+        run: |
+          $release = (Invoke-RestMethod https://nodejs.org/dist/index.json | Where-Object { $_.lts } | Select-Object -First 1).version
+          New-Item -ItemType Directory -Force src-tauri/node | Out-Null
+          Invoke-WebRequest "https://nodejs.org/dist/$release/win-x64/node.exe" -OutFile src-tauri/node/node.exe
+          $sums = (Invoke-WebRequest "https://nodejs.org/dist/$release/SHASUMS256.txt").Content
+          $expected = (($sums -split "`n") | Where-Object { $_ -match '\swin-x64/node\.exe$' }) -replace '\s.*$', ''
+          $actual = (Get-FileHash src-tauri/node/node.exe -Algorithm SHA256).Hash.ToLower()
+          if (-not $expected -or $expected -ne $actual) { throw "Checksum of node.exe $release does not match" }
+          Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$release/LICENSE" -OutFile src-tauri/node/LICENSE
+          Write-Output "Bundling Node.js $release"
+      - run: npm run tauri build -- --bundles nsis --config src-tauri/tauri.node.conf.json
       - uses: actions/upload-artifact@v7
         with:
           name: KeyDeck-windows

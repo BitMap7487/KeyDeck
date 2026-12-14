@@ -31,7 +31,7 @@
 - If `Alt + Space` cannot be registered (another program owns it), the tray menu and a notification say so, and the log has the reason
 - Settings live in `%APPDATA%\KeyDeck\config.json`, created on first start. `hotkey` rebinds the shortcut (for example `"Ctrl+Shift+K"`); the tray has Open config file and Reload config
 - **Launch at login** is a check item in the tray menu (it adds or removes KeyDeck in the Windows startup list). In `tauri dev` it registers the debug build, so switch it off again when you are done
-- If Node.js is missing, the launcher shows a help panel with a **Get Node.js** button and **Check again**, which reloads the plugins without a restart. On the very first start a short tip says what to try
+- **Node.js included:** the installer ships its own Node.js, used only when none is installed on your `PATH`. If there is none at all (the portable `KeyDeck.exe`), the launcher shows a help panel with a **Get Node.js** button and **Check again**, which reloads the plugins without a restart. On the very first start a short tip says what to try
 - The launcher opens centered on the monitor that has the mouse cursor, at the same size on every screen
 - Only one instance runs: starting KeyDeck again opens the launcher of the running one
 - Arguments after the trigger are passed to the plugin: `echo hello "big world"` runs `echo` with `["hello", "big world"]`. Plugins that declare their arguments show a hint while you type (`base64 <text>`)
@@ -79,7 +79,7 @@ A plugin is one `.js` file (or a folder with an `index.js`) in the plugins folde
 - **SDK:** `require('keydeck')` (or `import keydeck from 'keydeck'`) gives `ok(output)` and `fail(error)` to build a result, `log` and `warn`, `clipboard.write(text)` (set when the plugin is done) and `await clipboard.read()`, and `pluginsDir`. It is written next to the plugins folder on every start.
 - **Environment:** plugins run in the background with no window. `process.env.KEYDECK_PLUGINS_DIR` is set to the plugins folder.
 - **Logs:** Rust and plugin output is written to the terminal in `tauri dev`, and to `%LOCALAPPDATA%\com.keydeck.app\logs\KeyDeck.log`.
-- **Requires [Node.js](https://nodejs.org)** on your `PATH`. If it is missing, the launcher explains how to fix it.
+- **Node.js:** plugins run with the [Node.js](https://nodejs.org) installed on your `PATH`, or else with the one the installer puts in `node\` next to `KeyDeck.exe` (the current LTS at build time, with its license). The portable `KeyDeck.exe` has none, so it needs Node.js installed; the launcher explains how.
 - The starter `docker restart` plugin restarts **every running container** on your machine.
 
 </details>
@@ -93,7 +93,7 @@ npm install
 npm run tauri dev
 ```
 
-Test with `cargo test` in `src-tauri`, build with `npm run tauri build`.
+Test with `cargo test` in `src-tauri`, build with `npm run tauri build`. To bundle Node.js like the GitHub build does, put `node.exe` and its `LICENSE` in `src-tauri/node/` and add `--config src-tauri/tauri.node.conf.json`.
 
 <details>
 <summary>Configuration</summary>
@@ -127,7 +127,7 @@ Test with `cargo test` in `src-tauri`, build with `npm run tauri build`.
 
 ## <img src="assets/title-roadmap.svg" width="848" alt="Roadmap">
 
-<img src="assets/roadmap.svg" width="848" alt="v0.1 Trustworthy: 9 of 9 done. v0.2 Daily driver: 9 of 10 done. v0.3 Shareable: 0 of 9 done.">
+<img src="assets/roadmap.svg" width="848" alt="v0.1 Trustworthy: 9 of 9 done. v0.2 Daily driver: 9 of 10 done. v0.3 Shareable: 1 of 9 done.">
 
 [Full roadmap](ROADMAP.md)
 
