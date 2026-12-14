@@ -35,16 +35,21 @@ pub fn open(app: &AppHandle, tab: &str) {
         let _ = window.set_focus();
         return;
     }
-    let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
-        .title("KeyDeck settings")
-        .inner_size(820.0, 600.0)
-        .min_inner_size(640.0, 460.0)
-        .theme(Some(tauri::Theme::Dark))
-        .center()
-        .build();
-    if let Err(err) = built {
-        log::warn!("could not open the settings: {err}");
-    }
+    // Built on its own thread: from a synchronous command (typing `settings` in the launcher)
+    // WebView2 on Windows creates the window but never loads the page.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let built = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::App("index.html".into()))
+            .title("KeyDeck settings")
+            .inner_size(820.0, 600.0)
+            .min_inner_size(640.0, 460.0)
+            .theme(Some(tauri::Theme::Dark))
+            .center()
+            .build();
+        if let Err(err) = built {
+            log::warn!("could not open the settings: {err}");
+        }
+    });
 }
 
 #[derive(Serialize)]
