@@ -4,6 +4,7 @@ module.exports = {
     trigger: 'notepad',
     title: 'Open Notepad',
     description: 'Start a new Notepad window',
+    permissions: ['shell'],
 
     execute: async () => {
         // `start` goes through the Windows shell, so apps like Notepad launch normally.

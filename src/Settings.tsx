@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { KeyButton, Keycaps, Row, Toggle } from './controls'
-import { hotkeyFrom, useSettings, type Config, type Settings as Loaded } from './useSettings'
+import { hotkeyFrom, useSettings, type Config, type PluginRow, type Settings as Loaded } from './useSettings'
 
 const TABS = [
   ['general', 'General'],
@@ -139,12 +139,15 @@ function Editor({
         {tab === 'plugins' && (
           <>
             <h1 className="mb-1 text-[22px] font-semibold">Plugins</h1>
-            <p className="mb-2 text-[13px] text-muted">A plugin that is switched off stays in the folder but never shows up in the launcher.</p>
+            <p className="mb-2 text-[13px] text-muted">
+              A plugin that is switched off stays in the folder but never shows up in the launcher. A plugin can only do what it asks for, and
+              asks you before its first run.
+            </p>
             {settings.plugins.length === 0 && <p className="py-4 text-sm text-muted">No plugins yet. Put a .js file in the plugins folder.</p>}
             {settings.plugins.map((p) => {
               const off = config.disabledPlugins.includes(p.trigger)
               return (
-                <Row key={p.trigger} title={p.title} help={`${p.trigger} · ${p.file}`}>
+                <Row key={p.trigger} title={p.title} help={<PluginHelp plugin={p} />}>
                   <Toggle
                     label={p.title}
                     on={!off}
@@ -285,6 +288,42 @@ function Pairs({
       ))}
       <div className="mt-2">
         <KeyButton onClick={() => setRows([...rows, ['', '']])}>Add</KeyButton>
+      </div>
+    </>
+  )
+}
+
+const ACCESS: Record<PluginRow['access'], string> = {
+  approved: 'Allowed',
+  starter: 'Comes with KeyDeck',
+  none: 'Needs no permissions',
+  ask: 'Asks before its next run',
+}
+
+/** The trigger and file of a plugin, what it asks for, and whether that is allowed. */
+function PluginHelp({ plugin }: { plugin: PluginRow }) {
+  return (
+    <>
+      <div>
+        {plugin.trigger} · {plugin.file}
+      </div>
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+        {plugin.permissions.length > 0 && (
+          <span>
+            {plugin.permissions.map((p) => p.label).join(', ')}
+            {' · '}
+          </span>
+        )}
+        <span className={plugin.access === 'ask' ? 'text-accent' : ''}>{ACCESS[plugin.access]}</span>
+        {plugin.access === 'approved' && (
+          <button
+            type="button"
+            onClick={() => void invoke('revoke_plugin', { trigger: plugin.trigger })}
+            className="rounded text-ink underline decoration-white/30 underline-offset-2 hover:decoration-accent focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            Revoke
+          </button>
+        )}
       </div>
     </>
   )

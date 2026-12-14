@@ -7,6 +7,7 @@ module.exports = {
     trigger: 'flush dns',
     title: 'Flush DNS cache',
     description: 'Clear the Windows DNS resolver cache',
+    permissions: ['shell'],
 
     execute: async () => {
         try {

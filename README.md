@@ -56,6 +56,7 @@ module.exports = {
     trigger: 'base64',
     title: 'Base64 encode',
     args: ['text'],
+    permissions: [],
 
     execute: async (args, { text }) => {
         keydeck.clipboard.write(Buffer.from(text).toString('base64'));
@@ -65,7 +66,7 @@ module.exports = {
 ```
 
 > [!WARNING]
-> Plugins run with your full user rights. The starter `docker restart` plugin restarts **every running container** on your machine.
+> A plugin can only do what its `permissions` list asks for, and you approve that before its first run. That keeps plugins from overstepping by mistake, but it is not a sandbox for code you do not trust: `shell` is as good as full access. The starter `docker restart` plugin restarts **every running container** on your machine.
 
 <details>
 <summary>How plugins work</summary>
@@ -77,8 +78,10 @@ A plugin is one `.js` file (or a folder with an `index.js`) in the plugins folde
 - **`trigger`** is what you type to run it. A trigger of two words like `docker restart` is matched as a whole, anything typed after it becomes `args`. `title` and `description` are shown in the result list.
 - **Arguments** are split on spaces, and quotes keep words together. They arrive as a list in `execute(args)`.
 - **Declared arguments** (optional): `args: ['text', { name: 'count', type: 'number', optional: true }, { name: 'words', rest: true }]`. The launcher shows them as a hint (`<text> [count] <words...>`), KeyDeck checks them before the plugin runs (a missing argument or a number that is not a number gives a usage message), and `execute(args, input)` gets them by name in `input`, with numbers converted and a `rest` argument as a list.
+- **Permissions:** `permissions: ['shell', 'files', 'network', 'clipboard']` says what the plugin needs. With none of them (`permissions: []`) it can read its own folder and nothing else, which is enough for plugins that work with what you type. `shell` lets it start programs (and with that, do anything you can), `files` lets it read and change files anywhere, `network` lets it use the internet, and `clipboard` hands it what you copied last (`await clipboard.read()`). The first time you run a plugin that asks for something, the launcher shows what and asks you to allow it; it asks again only if the plugin asks for more later. A plugin with no `permissions` list at all asks for full access. The starter plugins are allowed as long as they are unchanged. The settings window shows what each plugin asks for, and **Revoke** takes an approval back. Trying something that was not asked for fails with a message that says which permission is missing.
+- **How it is enforced:** plugins run with the [Node.js permission model](https://nodejs.org/api/permissions.html) (`--permission`), which needs Node.js 22.13 or later; with an older one the launcher says so and plugins run with full access. Network access can only be blocked by Node.js 25 and later, so on the bundled LTS (24) `network` is asked for and shown but not enforced. Loading the plugin list runs every plugin's top-level code with no permissions at all, so do the real work inside `execute`.
 - **Result:** `execute` returns `{ success, output }` (or just a value). It is logged and shown in the notification; `success: false` or a thrown error is shown as a failure. Return `copy: 'text'` to put text on the clipboard.
-- **SDK:** `require('keydeck')` (or `import keydeck from 'keydeck'`) gives `ok(output)` and `fail(error)` to build a result, `log` and `warn`, `clipboard.write(text)` (set when the plugin is done) and `await clipboard.read()`, and `pluginsDir`. It is written next to the plugins folder on every start.
+- **SDK:** `require('keydeck')` (or `import keydeck from 'keydeck'`) gives `ok(output)` and `fail(error)` to build a result, `log` and `warn`, `clipboard.write(text)` (set when the plugin is done) and `await clipboard.read()` (needs `clipboard`), and `pluginsDir`. It is written next to the plugins folder on every start.
 - **Environment:** plugins run in the background with no window. `process.env.KEYDECK_PLUGINS_DIR` is set to the plugins folder.
 - **Logs:** Rust and plugin output is written to the terminal in `tauri dev`, and to `%LOCALAPPDATA%\com.keydeck.app\logs\KeyDeck.log`.
 - **Node.js:** plugins run with the [Node.js](https://nodejs.org) installed on your `PATH`, or else with the one the installer puts in `node\` next to `KeyDeck.exe` (the current LTS at build time, with its license). The portable `KeyDeck.exe` has none, so it needs Node.js installed; the launcher explains how.
@@ -133,7 +136,7 @@ Test with `cargo test` in `src-tauri`, build with `npm run tauri build`. To bund
 
 ## <img src="assets/title-roadmap.svg" width="848" alt="Roadmap">
 
-<img src="assets/roadmap.svg" width="848" alt="v0.1 Trustworthy: 9 of 9 done. v0.2 Daily driver: 9 of 10 done. v0.3 Shareable: 3 of 9 done.">
+<img src="assets/roadmap.svg" width="848" alt="v0.1 Trustworthy: 9 of 9 done. v0.2 Daily driver: 9 of 10 done. v0.3 Shareable: 4 of 9 done.">
 
 [Full roadmap](ROADMAP.md)
 

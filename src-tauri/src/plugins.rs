@@ -5,6 +5,9 @@
 //! by hand: a bundled runner script (`runner.js`) loads every module once to read its metadata,
 //! and once per run to execute it. Plugins can `require('keydeck')`, a small SDK (`keydeck.js`)
 //! that is written next to the runner.
+//!
+//! Plugins run with only the permissions they declared (see `permissions.rs`), and loading the
+//! list runs every plugin locked down, because it runs their top-level code.
 
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
@@ -21,6 +24,7 @@ use log::{error, info, warn};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{Candidate, Kind};
+use crate::permissions::{self, Declared, NodeSupport};
 use crate::query::split_query;
 
 const RUNNER_JS: &str = include_str!("../runtime/runner.js");
@@ -52,6 +56,10 @@ pub struct Plugin {
     /// The declared arguments as shown to the user, e.g. `["<text>", "[count]"]`.
     pub usage: Vec<String>,
     pub file: PathBuf,
+    /// What it asked for, and so what it runs with.
+    pub declared: Declared,
+    /// The file is one of KeyDeck's own starter plugins, unchanged, so it needs no approval.
+    pub starter: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -112,8 +120,18 @@ pub fn default_plugins_dir() -> PathBuf {
     home.join(".config").join("keydeck").join("plugins")
 }
 
+/// The folder with the runner, the SDK and the plugins: all a locked-down plugin may read.
+fn keydeck_dir(plugins_dir: &Path) -> &Path {
+    plugins_dir.parent().unwrap_or(plugins_dir)
+}
+
 fn runner_path(plugins_dir: &Path) -> PathBuf {
-    plugins_dir.parent().unwrap_or(plugins_dir).join("runner.js")
+    keydeck_dir(plugins_dir).join("runner.js")
+}
+
+/// Whether a file is exactly one of the starter plugins KeyDeck wrote.
+fn is_starter(file: &Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|text| DEFAULT_PLUGINS.iter().any(|(_, source)| *source == text))
 }
 
 /// `node_modules\keydeck` next to the runner, so `require('keydeck')` in a plugin finds it.
@@ -213,20 +231,36 @@ fn pick_node(path_dirs: &[PathBuf], bundled: Option<PathBuf>) -> PathBuf {
     bundled.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from("node"))
 }
 
-fn node_command(plugins_dir: &Path) -> Command {
+fn hidden_node() -> Command {
     let mut cmd = Command::new(node_program());
-    cmd.arg(runner_path(plugins_dir))
-        .env("KEYDECK_PLUGINS_DIR", plugins_dir)
-        .stdin(Stdio::null());
-
+    cmd.stdin(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-
     cmd
+}
+
+/// The runner, started with `flags` (the permissions) in front of it.
+fn node_command(plugins_dir: &Path, flags: &[std::ffi::OsString]) -> Command {
+    let mut cmd = hidden_node();
+    cmd.args(flags).arg(runner_path(plugins_dir)).env("KEYDECK_PLUGINS_DIR", plugins_dir);
+    cmd
+}
+
+/// Ask Node.js which version it is and what it can enforce. A Node.js that cannot even answer
+/// is treated as one that enforces nothing; starting the runner then says what is wrong.
+fn probe_node() -> Option<(String, NodeSupport)> {
+    let output = hidden_node().arg("-p").arg(permissions::PROBE).output().ok()?;
+    permissions::parse_probe(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn too_old(version: &str) -> String {
+    format!(
+        "Node.js {version} cannot hold plugins to their permissions, so they run with full access. Install Node.js 22.13 or later."
+    )
 }
 
 fn extract_payload(stdout: &str) -> Option<&str> {
@@ -260,6 +294,8 @@ struct ListedPlugin {
     description: String,
     #[serde(default)]
     usage: Vec<String>,
+    #[serde(default)]
+    permissions: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -268,8 +304,9 @@ struct ListError {
     error: String,
 }
 
-fn load_plugins(plugins_dir: &Path) -> (Vec<Plugin>, Vec<String>) {
-    let output = match node_command(plugins_dir).arg("list").arg(plugins_dir).output() {
+fn load_plugins(plugins_dir: &Path, support: NodeSupport) -> (Vec<Plugin>, Vec<String>) {
+    let flags = permissions::list_flags(support, keydeck_dir(plugins_dir));
+    let output = match node_command(plugins_dir, &flags).arg("list").arg(plugins_dir).output() {
         Ok(output) => output,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return (Vec::new(), vec![NODE_MISSING.to_string()]);
@@ -295,12 +332,15 @@ fn load_plugins(plugins_dir: &Path) -> (Vec<Plugin>, Vec<String>) {
             ));
             continue;
         }
+        let file = PathBuf::from(listed.file);
         plugins.push(Plugin {
             trigger: listed.trigger,
             title: listed.title,
             description: listed.description,
             usage: listed.usage,
-            file: PathBuf::from(listed.file),
+            declared: Declared::from_names(listed.permissions.as_deref()),
+            starter: is_starter(&file),
+            file,
         });
     }
     for err in parsed.errors {
@@ -411,6 +451,8 @@ struct Inner {
     plugins: Vec<Plugin>,
     problems: Vec<String>,
     fingerprint: Option<u64>,
+    /// What the Node.js that runs the plugins can enforce.
+    support: NodeSupport,
 }
 
 pub struct Registry {
@@ -444,7 +486,12 @@ impl Registry {
     pub fn reload(&self) {
         // Fingerprint first, so an edit made while loading triggers another reload next time.
         let fingerprint = fingerprint(&self.dir);
-        let (plugins, mut problems) = load_plugins(&self.dir);
+        let probed = probe_node();
+        let support = probed.as_ref().map(|(_, support)| *support).unwrap_or_default();
+        let (plugins, mut problems) = load_plugins(&self.dir, support);
+        if let Some((version, NodeSupport { permission: false, .. })) = &probed {
+            problems.insert(0, too_old(version));
+        }
         if plugins.is_empty() && problems.is_empty() {
             problems.push(format!("No plugins found. Add .js files to {}", self.dir.display()));
         }
@@ -452,7 +499,7 @@ impl Registry {
         for problem in &problems {
             warn!("plugin problem: {problem}");
         }
-        *self.inner.write().unwrap() = Inner { plugins, problems, fingerprint: Some(fingerprint) };
+        *self.inner.write().unwrap() = Inner { plugins, problems, fingerprint: Some(fingerprint), support };
     }
 
     /// Reload if anything in the plugins folder changed. Returns whether it did.
@@ -512,22 +559,39 @@ impl Registry {
 
     /// Run a plugin and return immediately. A worker thread waits for it, so the launcher never
     /// blocks on it, logs whatever it prints and returns, and then hands the outcome to `on_done`.
+    /// It runs with only the permissions it declared. `clipboard` is what was copied last, handed
+    /// over only to a plugin that asked for the clipboard.
     pub fn run(
         &self,
         plugin: Plugin,
         args: Vec<String>,
+        clipboard: Option<String>,
         on_done: impl FnOnce(RunReport) + Send + 'static,
     ) -> JoinHandle<()> {
         self.first_run.store(false, Ordering::Relaxed);
-        let mut cmd = node_command(&self.dir);
+        let support = self.inner.read().unwrap().support;
+        let flags = permissions::run_flags(&plugin.declared, support, keydeck_dir(&self.dir));
+        let clipboard = clipboard.filter(|_| plugin.declared.has(permissions::Permission::Clipboard));
+        let mut cmd = node_command(&self.dir, &flags);
         cmd.arg("run")
             .arg(&plugin.file)
             .args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if clipboard.is_some() {
+            cmd.env("KEYDECK_CLIPBOARD", "1").stdin(Stdio::piped());
+        }
 
         std::thread::spawn(move || {
-            let result = cmd.spawn().and_then(|child| child.wait_with_output());
+            let result = cmd.spawn().and_then(|mut child| {
+                if let (Some(text), Some(mut stdin)) = (clipboard, child.stdin.take()) {
+                    use std::io::Write;
+                    // The runner reads all of it before the plugin starts. If it stopped early,
+                    // waiting below says why.
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                child.wait_with_output()
+            });
             on_done(finish_run(&plugin, result));
         })
     }
@@ -544,6 +608,8 @@ mod tests {
             description: String::new(),
             usage: Vec::new(),
             file: PathBuf::from("x.js"),
+            declared: Declared::Full,
+            starter: false,
         }
     }
 
@@ -710,7 +776,7 @@ mod tests {
 
         let started = std::time::Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
-        let handle = registry.run(plugin, args, move |report| tx.send(report).unwrap());
+        let handle = registry.run(plugin, args, None, move |report| tx.send(report).unwrap());
         assert!(started.elapsed() < std::time::Duration::from_millis(500), "run() blocked");
         assert!(!marker.exists(), "plugin should still be running");
 
@@ -763,7 +829,7 @@ mod tests {
         assert!(registry.status().first_run);
 
         let (plugin, args) = registry.resolve("echo", "echo hi").unwrap();
-        registry.run(plugin, args, |_| {}).join().unwrap();
+        registry.run(plugin, args, None, |_| {}).join().unwrap();
         assert!(!registry.status().first_run);
 
         let again = Registry::new(dir.clone());
@@ -797,7 +863,7 @@ mod tests {
         let run = |trigger: &str| {
             let (plugin, args) = registry.resolve(trigger, trigger).unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
-            registry.run(plugin, args, move |report| tx.send(report).unwrap()).join().unwrap();
+            registry.run(plugin, args, None, move |report| tx.send(report).unwrap()).join().unwrap();
             rx.recv().unwrap()
         };
 
@@ -847,7 +913,7 @@ mod tests {
             let trigger = query.split_whitespace().next().unwrap();
             let (plugin, args) = registry.resolve(trigger, query).unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
-            registry.run(plugin, args, move |report| tx.send(report).unwrap()).join().unwrap();
+            registry.run(plugin, args, None, move |report| tx.send(report).unwrap()).join().unwrap();
             rx.recv().unwrap()
         };
         let copied = run("b64 hi 2");
@@ -863,6 +929,153 @@ mod tests {
         assert!(not_a_number.message.unwrap().contains("not a number"));
 
         assert_eq!(run("esm").message.as_deref(), Some("fine"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    // --- permissions (needs Node 22.13 or later to enforce them) ---
+
+    fn enforced() -> bool {
+        probe_node().is_some_and(|(_, support)| support.permission)
+    }
+
+    fn run_query(registry: &Registry, query: &str, clipboard: Option<&str>) -> RunReport {
+        let trigger = query.split_whitespace().next().unwrap();
+        let (plugin, args) = registry.resolve(trigger, query).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        registry.run(plugin, args, clipboard.map(String::from), move |report| tx.send(report).unwrap()).join().unwrap();
+        rx.recv().unwrap()
+    }
+
+    #[test]
+    fn starter_plugins_say_what_they_need_and_are_trusted_while_unchanged() {
+        let dir = temp_plugins_dir("starter");
+        let registry = Registry::new(dir.clone());
+        registry.init();
+        let plugins = registry.plugins();
+        let find = |trigger: &str| plugins.iter().find(|p| p.trigger == trigger).unwrap().clone();
+        assert!(find("echo").declared.is_empty());
+        assert_eq!(find("notepad").declared, Declared::Only(vec![permissions::Permission::Shell]));
+        assert!(plugins.iter().all(|p| p.starter), "every seeded plugin is a starter");
+
+        let file = dir.join("notepad.js");
+        let edited = std::fs::read_to_string(&file).unwrap().replace("Start a new Notepad window", "Notes");
+        std::fs::write(&file, edited).unwrap();
+        registry.reload();
+        assert!(!registry.plugins().iter().find(|p| p.trigger == "notepad").unwrap().starter);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn unknown_permissions_are_reported() {
+        let dir = temp_plugins_dir("unknownperm");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("odd.js"),
+            "module.exports = { trigger: 'odd', permissions: ['camera'], execute: async () => 'x' }",
+        )
+        .unwrap();
+        let registry = Registry::new(dir.clone());
+        registry.init();
+        let problems = registry.status().problems.join("\n");
+        assert!(problems.contains("unknown permission \"camera\""), "{problems}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_plugin_can_only_do_what_it_declared() {
+        if !enforced() {
+            return eprintln!("skipped: this Node.js cannot enforce permissions");
+        }
+        let dir = temp_plugins_dir("enforce");
+        std::fs::create_dir_all(&dir).unwrap();
+        let outside = dir.parent().unwrap().parent().unwrap().join(format!("keydeck-outside-{}.txt", std::process::id()));
+        let outside_js = serde_json::to_string(&outside.to_string_lossy()).unwrap();
+        let body = format!(
+            "const fs = require('node:fs'); const cp = require('node:child_process');\n\
+             const run = async (args) => {{\n\
+               if (args[0] === 'spawn') return String(cp.execFileSync('cmd', ['/c', 'echo spawned'])).trim();\n\
+               fs.writeFileSync({outside_js}, 'x'); return 'wrote';\n\
+             }};"
+        );
+        for (name, permissions) in [("bare", "[]"), ("shell", "['shell']"), ("files", "['files']")] {
+            std::fs::write(
+                dir.join(format!("{name}.js")),
+                format!("{body}\nmodule.exports = {{ trigger: '{name}', permissions: {permissions}, execute: run }};"),
+            )
+            .unwrap();
+        }
+        let registry = Registry::new(dir.clone());
+        registry.init();
+        assert!(registry.status().problems.is_empty(), "{:?}", registry.status().problems);
+
+        let denied = |report: RunReport, needs: &str| {
+            let message = report.message.unwrap_or_default();
+            assert!(!report.success && message.contains(&format!("Add \"{needs}\"")), "{message}");
+        };
+        denied(run_query(&registry, "bare spawn", None), "shell");
+        denied(run_query(&registry, "bare write", None), "files");
+        assert!(!outside.exists());
+
+        assert_eq!(run_query(&registry, "shell spawn", None).message.as_deref(), Some("spawned"));
+        denied(run_query(&registry, "shell write", None), "files");
+
+        assert_eq!(run_query(&registry, "files write", None).message.as_deref(), Some("wrote"));
+        assert!(outside.exists());
+        denied(run_query(&registry, "files spawn", None), "shell");
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn loading_the_list_runs_plugins_locked_down() {
+        if !enforced() {
+            return eprintln!("skipped: this Node.js cannot enforce permissions");
+        }
+        let dir = temp_plugins_dir("listlock");
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("written-at-load.txt");
+        let marker_js = serde_json::to_string(&marker.to_string_lossy()).unwrap();
+        // Asks for everything, but its top-level code still may not write while the list loads.
+        std::fs::write(
+            dir.join("eager.js"),
+            format!(
+                "require('node:fs').writeFileSync({marker_js}, 'x');\n\
+                 module.exports = {{ trigger: 'eager', permissions: ['files', 'shell'], execute: async () => 'x' }};"
+            ),
+        )
+        .unwrap();
+        let registry = Registry::new(dir.clone());
+        registry.init();
+        assert!(!marker.exists());
+        let problems = registry.status().problems.join("\n");
+        assert!(problems.contains("eager.js: Tried to write"), "{problems}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn the_clipboard_is_handed_only_to_plugins_that_asked_for_it() {
+        let dir = temp_plugins_dir("clipboard");
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = "execute: async () => require('keydeck').clipboard.read()";
+        std::fs::write(dir.join("paste.js"), format!("module.exports = {{ trigger: 'paste', permissions: ['clipboard'], {body} }};")).unwrap();
+        std::fs::write(dir.join("peek.js"), format!("module.exports = {{ trigger: 'peek', permissions: [], {body} }};")).unwrap();
+        let registry = Registry::new(dir.clone());
+        registry.init();
+
+        let pasted = run_query(&registry, "paste", Some("héllo\nworld"));
+        assert!(pasted.success, "{:?}", pasted.message);
+        assert_eq!(pasted.message.as_deref(), Some("héllo\nworld"));
+
+        // An empty clipboard (or an image) arrives as empty text, not as a permission error.
+        let empty = run_query(&registry, "paste", Some(""));
+        assert!(empty.success, "{:?}", empty.message);
+        assert_eq!(empty.message, None);
+
+        if enforced() {
+            let peeked = run_query(&registry, "peek", Some("secret"));
+            assert!(!peeked.success);
+            assert!(peeked.message.unwrap().contains("Add \"clipboard\""));
+        }
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

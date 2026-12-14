@@ -4,6 +4,7 @@ module.exports = {
     trigger: 'plugins',
     title: 'Open plugins folder',
     description: 'Show the folder KeyDeck loads commands from',
+    permissions: ['shell'],
 
     execute: async () => {
         // KeyDeck passes its plugins folder to every plugin.

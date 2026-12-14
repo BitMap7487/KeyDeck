@@ -1,10 +1,11 @@
 //! What KeyDeck remembers between runs, in `%APPDATA%\KeyDeck\state.json`: how often and how
 //! recently you picked each result (frecency), used to rank results and to show your top picks,
-//! and the commands you ran (history), for recalling and repeating them.
+//! and the commands you ran (history), for recalling and repeating them. It also holds the
+//! permissions you approved for each plugin.
 //!
 //! Kept apart from `config.json` because this file is written by KeyDeck, not by you.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -60,6 +61,8 @@ pub struct State {
     usage: HashMap<String, Usage>,
     /// Oldest first.
     history: Vec<HistoryEntry>,
+    /// The permissions approved per plugin file (see `permissions::approval_key`), or `["full"]`.
+    approvals: BTreeMap<String, Vec<String>>,
 }
 
 impl State {
@@ -160,12 +163,37 @@ impl Store {
         self.state.lock().unwrap()
     }
 
-    /// Forget everything: top picks, ranking boosts and command history. Saved right away.
+    /// Forget top picks, ranking boosts and command history. Approved plugin permissions are
+    /// kept. Saved right away.
     pub fn clear(&self) {
         let mut state = self.lock();
-        *state = State::default();
-        if let Err(err) = save(&self.path, &state) {
+        *state = State { approvals: std::mem::take(&mut state.approvals), ..State::default() };
+        self.save(&state);
+    }
+
+    fn save(&self, state: &State) {
+        if let Err(err) = save(&self.path, state) {
             warn!("could not save {}: {err}", self.path.display());
+        }
+    }
+
+    /// The permissions approved for a plugin, if any.
+    pub fn approval(&self, key: &str) -> Option<Vec<String>> {
+        self.lock().approvals.get(key).cloned()
+    }
+
+    /// Remember that these permissions were approved for a plugin, and save.
+    pub fn approve(&self, key: &str, names: Vec<String>) {
+        let mut state = self.lock();
+        state.approvals.insert(key.to_string(), names);
+        self.save(&state);
+    }
+
+    /// Forget the approval of a plugin, so it asks again before its next run.
+    pub fn revoke(&self, key: &str) {
+        let mut state = self.lock();
+        if state.approvals.remove(key).is_some() {
+            self.save(&state);
         }
     }
 
@@ -176,9 +204,7 @@ impl Store {
         state.record(id, now);
         state.push_history(id, query);
         state.forget_stale(now);
-        if let Err(err) = save(&self.path, &state) {
-            warn!("could not save {}: {err}", self.path.display());
-        }
+        self.save(&state);
     }
 }
 
@@ -320,5 +346,22 @@ mod tests {
         std::fs::write(&path, "{ nope").unwrap();
         assert_eq!(Store::load(path).lock().top(unix_now(), 5).len(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn approvals_are_saved_and_survive_clearing_history() {
+        let path = std::env::temp_dir().join(format!("keydeck-approvals-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::load(path.clone());
+        store.record("plugin:echo", "echo hi");
+        store.approve("c:\\plugins\\a.js", vec!["shell".into()]);
+        store.clear();
+        assert_eq!(store.lock().last_command(), None);
+
+        let again = Store::load(path.clone());
+        assert_eq!(again.approval("c:\\plugins\\a.js"), Some(vec!["shell".to_string()]));
+        again.revoke("c:\\plugins\\a.js");
+        assert_eq!(Store::load(path.clone()).approval("c:\\plugins\\a.js"), None);
+        let _ = std::fs::remove_file(&path);
     }
 }

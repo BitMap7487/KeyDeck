@@ -71,7 +71,7 @@ How to read it: the **Done** section is what exists today. Each release has a go
 
 **Sprint 6: Safe plugins and speed**
 
-- [ ] **Should: Plugin permissions.** Plugins declare what they need (network, filesystem, shell), and the user is told before a new plugin runs. Plugins currently run with full user rights, so this has to land before any plugin sharing.
+- [x] **Should: Plugin permissions.** Plugins declare what they need (`shell`, `files`, `network`, `clipboard`) and you approve it before the first run, and again only when a plugin asks for more. Node.js's permission model holds them to it, and loading the list runs every plugin with no permissions. Plugins without a list ask for full access, so existing ones keep working. Limits: `shell` is as good as full access, network can only be blocked from Node.js 25, and Node.js calls this a seat belt, not a sandbox for hostile code.
 - [ ] **Should: Warm Node process.** Keep a long-lived worker so a run does not pay Node startup (roughly 50-100 ms). Measure first, and only do this if latency is actually noticeable.
 - [ ] **Should: Persistent plugin state.** A per-plugin key-value store, with secrets and API keys kept in the Windows Credential Manager.
 - [ ] **Should: File search.** Windows Search Index, or "Everything" (Voidtools) via CLI, alongside commands.

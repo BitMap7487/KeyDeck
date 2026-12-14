@@ -14,9 +14,19 @@ export type Config = {
   checkUpdates: boolean
 }
 
+/** A plugin as the settings show it, with what it asks for and whether that is allowed. */
+export type PluginRow = {
+  trigger: string
+  title: string
+  file: string
+  permissions: { name: string; label: string; detail: string }[]
+  /** `approved`, `starter` (KeyDeck's own), `none` (asks for nothing) or `ask` (asks on next run). */
+  access: 'approved' | 'starter' | 'none' | 'ask'
+}
+
 export type Settings = {
   config: Config
-  plugins: { trigger: string; title: string; file: string }[]
+  plugins: PluginRow[]
   launchAtLogin: boolean
   version: string
   tab: string
@@ -45,8 +55,15 @@ export function useSettings() {
     const off = listen<string>('keydeck://settings-changed', (e) => {
       if (e.payload !== label) load()
     })
+    // Approving or revoking a plugin changes only the plugin list, so edits in progress stay.
+    const offApprovals = listen('keydeck://approvals-changed', () => {
+      invoke<Settings>('get_settings')
+        .then((fresh) => setSettings((s) => (s ? { ...s, plugins: fresh.plugins } : fresh)))
+        .catch(console.error)
+    })
     return () => {
       off.then((f) => f())
+      offApprovals.then((f) => f())
     }
   }, [])
 

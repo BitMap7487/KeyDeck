@@ -6,6 +6,7 @@ mod config;
 mod filter;
 mod links;
 mod panel;
+mod permissions;
 mod plugins;
 mod query;
 mod settings;
@@ -247,9 +248,51 @@ fn get_status(registry: State<'_, Registry>) -> Status {
     registry.status()
 }
 
+/// A plugin that wants permissions you have not approved yet. The launcher shows this instead of
+/// running it, and runs it again after `approve_plugin`.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalRequest {
+    /// The plugin's result id, to pass to `approve_plugin`. Not always what was run: `!!` and
+    /// alias rows resolve to a plugin.
+    id: String,
+    title: String,
+    file: String,
+    permissions: Vec<permissions::Line>,
+}
+
+/// Whether the plugin with this result id must be approved before it runs, and what to ask.
+fn approval_needed(registry: &Registry, store: &Store, id: &str) -> Option<ApprovalRequest> {
+    let trigger = id.strip_prefix(PLUGIN_ID_PREFIX)?;
+    let (plugin, _) = registry.resolve(trigger, "")?;
+    let approved = store.approval(&permissions::approval_key(&plugin.file)).unwrap_or_default();
+    if plugin.starter || plugin.declared.approved_by(&approved) {
+        return None;
+    }
+    Some(ApprovalRequest {
+        id: id.to_string(),
+        title: plugin.title.clone(),
+        file: plugin.file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
+        permissions: plugin.declared.lines(),
+    })
+}
+
+/// Approve what a plugin asks for, so it runs from now on. The launcher then runs it again.
+#[tauri::command]
+fn approve_plugin(app: AppHandle, registry: State<'_, Registry>, store: State<'_, Store>, id: String) {
+    let Some((plugin, _)) = id.strip_prefix(PLUGIN_ID_PREFIX).and_then(|t| registry.resolve(t, "")) else {
+        return log::warn!("cannot approve unknown command: {id}");
+    };
+    let names = plugin.declared.names();
+    log::info!("[{}] approved permissions: {}", plugin.trigger, names.join(", "));
+    store.approve(&permissions::approval_key(&plugin.file), names);
+    let _ = app.emit(settings::APPROVALS_EVENT, ());
+}
+
 /// Close the launcher immediately, then run the command in the background. `id` is the id of the
 /// search result; `query` is the full text from the input, so the command receives the arguments
-/// typed after its name.
+/// typed after its name. A plugin whose permissions are not approved yet does not run: the
+/// launcher stays open and gets what to ask instead.
 #[tauri::command]
 fn run_command(
     app: AppHandle,
@@ -262,25 +305,26 @@ fn run_command(
     quicklinks: State<'_, Quicklinks>,
     id: String,
     query: String,
-) {
-    hide_launcher(&window);
-
+) -> Option<ApprovalRequest> {
     if let Some(value) = id.strip_prefix(answers::ID_PREFIX) {
+        hide_launcher(&window);
         copy_to_clipboard(&app, value, "Answer copied");
-        return;
+        return None;
     }
 
     // A row of the `aliases` list runs what the alias stands for, as if its name had been typed.
     if id == builtin::NO_ALIASES_ID {
-        return;
+        hide_launcher(&window);
+        return None;
     }
     let (id, query) = if let Some(name) = id.strip_prefix(builtin::ALIAS_ROW_PREFIX) {
         match search_all(&registry, &apps, &store, &aliases, &filters, &quicklinks, name).into_iter().next() {
             Some(hit) => (hit.id, name.to_string()),
             None => {
+                hide_launcher(&window);
                 let body = format!("The alias {name} does not match anything you can run.");
                 toast::show(&app, Toast { kind: Kind::Warning, title: "Alias does nothing".into(), body });
-                return;
+                return None;
             }
         }
     } else {
@@ -289,34 +333,44 @@ fn run_command(
 
     // KeyDeck's own commands are not remembered, so `!!` can never repeat "quit".
     if let Some(name) = id.strip_prefix(builtin::ID_PREFIX) {
+        hide_launcher(&window);
         builtin::run(&app, name, &query);
-        return;
+        return None;
     }
 
     // `!!` repeats the last command exactly as it was typed.
     let (id, query) = if id == RERUN_ID {
-        let Some(last) = store.lock().last_command().cloned() else { return };
+        let Some(last) = store.lock().last_command().cloned() else {
+            hide_launcher(&window);
+            return None;
+        };
         (last.id, last.query)
     } else {
         (id, query)
     };
+
+    if let Some(request) = approval_needed(&registry, &store, &id) {
+        return Some(request);
+    }
+    hide_launcher(&window);
     // History keeps what was typed; the command itself runs with the alias expanded.
     let expanded = aliases.expand(&query);
 
     if id.starts_with(PLUGIN_ID_PREFIX) {
         run_plugin(&app, &registry, &store, &id, &query, &expanded, false);
-        return;
+        return None;
     }
 
     if let Some(keyword) = id.strip_prefix(links::ID_PREFIX) {
         let Some(template) = quicklinks.0.read().unwrap().get(keyword).cloned() else {
-            return log::warn!("unknown quicklink: {keyword}");
+            log::warn!("unknown quicklink: {keyword}");
+            return None;
         };
         match open_url(&links::url(&template, &expanded)) {
             Ok(()) => store.record(&id, &query),
             Err(message) => toast::show(&app, Toast { kind: Kind::Error, title: "Could not open the link".into(), body: message }),
         }
-        return;
+        return None;
     }
 
     // An app or program. Programs on PATH take the words after their name as arguments.
@@ -328,6 +382,7 @@ fn run_command(
             toast::show(&app, Toast { kind: Kind::Error, title: "Could not start".into(), body: message });
         }
     }
+    None
 }
 
 /// Run a plugin in the background and report what it did in a notification. Text the plugin
@@ -338,8 +393,18 @@ fn run_plugin(app: &AppHandle, registry: &Registry, store: &Store, id: &str, que
         return log::warn!("unknown command: {trigger}");
     };
     store.record(id, query);
+    // Read only for a plugin that listed it; it is handed over when it starts. An empty clipboard,
+    // or one holding no text (an image), is handed over as empty text. A plugin with full access
+    // reads the clipboard itself.
+    let listed = matches!(&plugin.declared, permissions::Declared::Only(list) if list.contains(&permissions::Permission::Clipboard));
+    let clipboard = listed.then(|| {
+        app.clipboard().read_text().unwrap_or_else(|err| {
+            log::info!("[{}] the clipboard holds no text: {err}", plugin.trigger);
+            String::new()
+        })
+    });
     let app = app.clone();
-    registry.run(plugin, args, move |report| {
+    registry.run(plugin, args, clipboard, move |report| {
         let copy = report.copy.clone().or_else(|| report.message.clone().filter(|_| copy_output && report.success));
         let copied = copy.is_some_and(|text| match app.clipboard().write_text(text) {
             Ok(()) => true,
@@ -421,7 +486,12 @@ fn run_action(
     id: String,
     action: String,
     query: String,
-) {
+) -> Option<ApprovalRequest> {
+    if action == "copy" {
+        if let Some(request) = approval_needed(&registry, &store, &id) {
+            return Some(request);
+        }
+    }
     hide_launcher(&window);
     let expanded = aliases.expand(&query);
     let result = match (action.as_str(), id.split_once(':').map_or("", |(kind, _)| kind)) {
@@ -461,6 +531,7 @@ fn run_action(
         log::warn!("{message}");
         toast::show(&app, Toast { kind: Kind::Error, title: "Could not do that".into(), body: message });
     }
+    None
 }
 
 /// Rebuild the list of apps and programs now, instead of waiting for it to age out. Takes a
@@ -688,6 +759,7 @@ pub fn run() {
             search,
             get_status,
             run_command,
+            approve_plugin,
             get_actions,
             run_action,
             get_history,
@@ -705,6 +777,7 @@ pub fn run() {
             settings::open_config_file,
             settings::open_plugins_folder,
             settings::open_settings,
+            settings::revoke_plugin,
             panel::resize_panel,
             panel::hide_panel,
             panel::panel_action

@@ -32,3 +32,19 @@ export type Status = {
 export function optionId(listId: string, index: number) {
   return `${listId}-${index}`
 }
+
+/** One permission a plugin asks for, worded for people. */
+export type PermissionLine = {
+  name: string
+  label: string
+  detail: string
+}
+
+/** A plugin that must be approved before it runs, from `run_command` or `run_action`. */
+export type Approval = {
+  /** The plugin's result id, to approve it with. */
+  id: string
+  title: string
+  file: string
+  permissions: PermissionLine[]
+}

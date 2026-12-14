@@ -4,7 +4,7 @@ import { LogicalSize } from '@tauri-apps/api/dpi'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Hint } from './Key'
 import { ResultList } from './ResultList'
-import { optionId, type Action, type Hit, type Status } from './search'
+import { optionId, type Action, type Approval, type Hit, type Status } from './search'
 
 /** Window width. Keep in sync with tauri.conf.json and WIDTH in lib.rs. */
 const WINDOW_WIDTH = 560
@@ -33,6 +33,8 @@ export default function App() {
   const [pluginsVersion, setPluginsVersion] = useState(0)
   // The action menu that `Tab` opens for the selected result.
   const [menu, setMenu] = useState<{ hit: Hit; actions: Action[]; selected: number } | null>(null)
+  // A plugin that asks for permissions before its first run, and how to run it once allowed.
+  const [approval, setApproval] = useState<{ request: Approval; retry: () => void } | null>(null)
 
   // A lone ">" (command mode marker) is not a search.
   const active = query.replace(/^\s*>/, '').trim().length > 0
@@ -81,6 +83,7 @@ export default function App() {
 
     const onHidden = () => {
       setMenu(null)
+      setApproval(null)
       setHistory(null)
       setQuery('')
       setResult({ query: '', hits: [] })
@@ -156,9 +159,26 @@ export default function App() {
   }
 
   // Rust hides the window immediately, then runs the plugin in the background. The full query
-  // goes along so the plugin receives the arguments typed after its trigger.
+  // goes along so the plugin receives the arguments typed after its trigger. A plugin that is not
+  // approved yet does not run: Rust keeps the window open and says what it asks for.
+  const ask = (call: () => Promise<Approval | null>) => {
+    call()
+      .then((request) => {
+        if (request) setApproval({ request, retry: () => ask(call) })
+      })
+      .catch(console.error)
+  }
+
   const run = (hit: Hit | undefined) => {
-    if (hit) void invoke('run_command', { id: hit.id, query })
+    if (hit) ask(() => invoke<Approval | null>('run_command', { id: hit.id, query }))
+  }
+
+  // Remember the approval, then run what asked for it again.
+  const allow = () => {
+    if (!approval) return
+    const { request, retry } = approval
+    setApproval(null)
+    invoke('approve_plugin', { id: request.id }).then(retry).catch(console.error)
   }
 
   const openMenu = (hit: Hit | undefined) => {
@@ -171,7 +191,7 @@ export default function App() {
   const runAction = (hit: Hit, action: Action | undefined) => {
     if (!action) return
     if (action.id === 'run') run(hit)
-    else void invoke('run_action', { id: hit.id, action: action.id, query })
+    else ask(() => invoke<Approval | null>('run_action', { id: hit.id, action: action.id, query }))
   }
 
   const walkHistory = (queries: string[], index: number) => {
@@ -181,6 +201,16 @@ export default function App() {
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return
+    if (approval) {
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        allow()
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        setApproval(null)
+      }
+      return
+    }
     if (menu) {
       const count = menu.actions.length
       switch (e.key) {
@@ -280,6 +310,7 @@ export default function App() {
             value={query}
             onChange={(e) => {
               setMenu(null)
+              setApproval(null)
               setHistory(null)
               setQuery(e.target.value)
             }}
@@ -299,8 +330,52 @@ export default function App() {
           )}
         </div>
 
+        {/* A plugin asks for permissions before its first run */}
+        {approval && (
+          <div
+            role="alertdialog"
+            aria-label={`${approval.request.title} asks for permission`}
+            className="mt-2 rounded-xl border border-black/60 bg-well px-3 py-2.5 text-xs text-muted shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)]"
+          >
+            <p className="text-sm font-semibold text-ink">{approval.request.title} asks for permission</p>
+            <p className="mt-0.5">
+              {approval.request.file} wants to do this when it runs. You are only asked once, and again
+              if it asks for more.
+            </p>
+            <ul className="mt-2 space-y-1.5">
+              {approval.request.permissions.map((p) => (
+                <li key={p.name} className="flex gap-2">
+                  <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                  <span>
+                    <span className="text-ink">{p.label}.</span> {p.detail}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-2.5 flex gap-2">
+              <button
+                type="button"
+                onClick={allow}
+                className="rounded-md border-b-[3px] border-accent-edge bg-accent px-2.5 py-1 font-semibold text-accent-ink hover:brightness-110 active:translate-y-px active:border-b-2"
+              >
+                Allow and run
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setApproval(null)
+                  inputRef.current?.focus()
+                }}
+                className="rounded-md border border-white/10 border-b-[3px] border-b-key-edge bg-key px-2.5 py-1 text-ink hover:brightness-110 active:translate-y-px"
+              >
+                Not now
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Action menu (Tab) */}
-        {menu && (
+        {!approval && menu && (
           <>
             <p className="mt-2 truncate px-3 text-[11px] font-semibold tracking-[0.14em] text-muted uppercase">
               Actions · {menu.hit.title}
@@ -316,12 +391,12 @@ export default function App() {
         )}
 
         {/* Results */}
-        {!menu && hasList && !active && result.query === query && (
+        {!approval && !menu && hasList && !active && result.query === query && (
           <p className="mt-2 px-3 text-[11px] font-semibold tracking-[0.14em] text-muted uppercase">
             Frequently used
           </p>
         )}
-        {!menu && hasList && (
+        {!approval && !menu && hasList && (
           <ResultList
             id={listId}
             hits={hits}
@@ -395,10 +470,19 @@ export default function App() {
             KeyDeck
           </span>
           <span className="flex items-center gap-4">
-            <Hint keys={['↑', '↓']} label="navigate" />
-            <Hint keys={['↵']} label="run" />
-            <Hint keys={['Tab']} label={menu ? 'back' : 'actions'} />
-            <Hint keys={['Esc']} label="close" />
+            {!approval && <Hint keys={['↑', '↓']} label="navigate" />}
+            {approval ? (
+              <>
+                <Hint keys={['↵']} label="allow" />
+                <Hint keys={['Esc']} label="not now" />
+              </>
+            ) : (
+              <>
+                <Hint keys={['↵']} label="run" />
+                <Hint keys={['Tab']} label={menu ? 'back' : 'actions'} />
+                <Hint keys={['Esc']} label="close" />
+              </>
+            )}
           </span>
         </div>
       </div>

@@ -7,6 +7,7 @@ module.exports = {
     trigger: 'docker restart',
     title: 'Docker: Restart containers',
     description: 'Restart the containers you name, or every running one',
+    permissions: ['shell'],
     args: [{ name: 'containers', rest: true, optional: true }],
 
     execute: async (args) => {

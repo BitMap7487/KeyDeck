@@ -43,6 +43,11 @@ const clipboard = {
     run().copy = String(text)
   },
   read() {
+    const state = run()
+    if (typeof state.clipboard === 'string') return Promise.resolve(state.clipboard)
+    if (process.permission && !process.permission.has('child')) {
+      return Promise.reject(new Error('Add "clipboard" to the permissions of this plugin to read the clipboard.'))
+    }
     const [file, args] = readCommand()
     return new Promise((resolve, reject) => {
       execFile(file, args, { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {

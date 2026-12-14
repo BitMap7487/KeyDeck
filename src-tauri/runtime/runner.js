@@ -16,12 +16,36 @@ const EXTENSIONS = new Set(['.js', '.cjs', '.mjs'])
 const INDEX_FILES = ['index.js', 'index.mjs', 'index.cjs']
 const RUN = Symbol.for('keydeck.run')
 const TYPES = new Set(['string', 'number'])
+const PERMISSIONS = new Set(['shell', 'files', 'network', 'clipboard'])
 
 function emit(payload) {
   process.stdout.write('\n' + SENTINEL + JSON.stringify(payload) + '\n')
 }
 
-function describeError(err) {
+// Which permission a plugin lacked, from the `permission` of Node's ERR_ACCESS_DENIED: the
+// permission, the verb, and what it was done to when Node does not name it.
+const NEEDS = {
+  ChildProcess: ['shell', 'start', 'a program'],
+  WorkerThreads: ['shell', 'start', 'a worker thread'],
+  Addon: ['shell', 'load', 'a native addon'],
+  WASI: ['shell', 'run', 'WASI code'],
+  FileSystemRead: ['files', 'read', 'a file'],
+  FileSystemWrite: ['files', 'write', 'a file'],
+  Net: ['network', 'connect to', 'the network'],
+}
+
+function denied(err, loading) {
+  const [needs, verb, thing] = NEEDS[err.permission] || [null, 'do', 'something']
+  // Windows paths come as \\?\C:\..., which reads badly.
+  const resource = String(err.resource || '').replace(/^\\\\\?\\/, '')
+  const what = `${verb} ${resource || thing}`
+  if (loading) return `Tried to ${what} while KeyDeck was loading the plugin list. Do that inside execute instead.`
+  if (!needs) return `Not allowed: tried to ${what}. ${err.message}`
+  return `Not allowed: tried to ${what}. Add "${needs}" to the permissions of this plugin.`
+}
+
+function describeError(err, loading = false) {
+  if (err && err.code === 'ERR_ACCESS_DENIED') return denied(err, loading)
   return err && err.message ? `${err.name || 'Error'}: ${err.message}` : String(err)
 }
 
@@ -54,6 +78,19 @@ function usage(param) {
   return param.optional ? `[${name}]` : `<${name}>`
 }
 
+// `permissions: ['shell', 'network']`. No list at all means the plugin predates permissions and
+// asks for full access (null).
+function permissions(def) {
+  if (def.permissions === undefined || def.permissions === null) return null
+  if (!Array.isArray(def.permissions)) throw new Error('"permissions" must be a list')
+  for (const name of def.permissions) {
+    if (!PERMISSIONS.has(name)) {
+      throw new Error(`unknown permission "${name}" (use ${[...PERMISSIONS].join(', ')})`)
+    }
+  }
+  return [...new Set(def.permissions)]
+}
+
 function validate(def) {
   if (!def || typeof def.trigger !== 'string' || !def.trigger.trim()) {
     return 'missing a string "trigger"'
@@ -61,6 +98,7 @@ function validate(def) {
   if (typeof def.execute !== 'function') return 'missing an "execute" function'
   try {
     params(def)
+    permissions(def)
   } catch (err) {
     return err.message
   }
@@ -130,9 +168,10 @@ async function list(dir) {
         title: String(def.title || def.trigger),
         description: String(def.description || ''),
         usage: params(def).map(usage),
+        permissions: permissions(def),
       })
     } catch (err) {
-      errors.push({ file, error: describeError(err) })
+      errors.push({ file, error: describeError(err, true) })
     }
   }
   emit({ plugins, errors })
@@ -152,6 +191,8 @@ async function run(file, args) {
       return
     }
     const state = (globalThis[RUN] = globalThis[RUN] || { copy: null })
+    // KeyDeck hands over the clipboard on stdin to plugins that asked for it.
+    if (process.env.KEYDECK_CLIPBOARD === '1') state.clipboard = fs.readFileSync(0, 'utf8')
     const returned = await def.execute(args, input)
     const result =
       returned && typeof returned === 'object' ? returned : { success: true, output: returned }
@@ -165,7 +206,8 @@ async function run(file, args) {
     })
     process.exitCode = success ? 0 : 1
   } catch (err) {
-    emit({ success: false, output: null, error: (err && err.stack) || String(err), copy: null })
+    const error = err && err.code === 'ERR_ACCESS_DENIED' ? describeError(err) : (err && err.stack) || String(err)
+    emit({ success: false, output: null, error, copy: null })
     process.exitCode = 1
   }
 }
