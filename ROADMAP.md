@@ -51,11 +51,11 @@ How to read it: the **Done** section is what exists today. Each release has a go
 
 **Sprint 4: Plugins get capable**
 
-- [ ] **Must: Plugin SDK (first cut).** A small helper plugins can import: arguments, logging, returning a result, and **clipboard read/write**. Clipboard is the most basic primitive (`uuid` copying a new UUID), so it ships with the SDK rather than as a separate feature.
-- [ ] **Must: Declared arguments.** Plugins describe their arguments (`name`, `type`, `optional`) so the UI shows a hint like `base64 <text>`.
-- [ ] **Should: Quick answers.** Inline math, unit conversion and timezones as a result row you can copy with `Enter`.
-- [ ] **Should: Quicklinks and web search.** `g query`, `yt query`, and custom URL templates with `{query}`. Cheap to build and used constantly.
-- [ ] **Should: Result actions.** `Tab` or `Ctrl+K` opens a secondary action menu (copy output, run as admin, reveal in Explorer).
+- [x] **Must: Plugin SDK (first cut).** A small helper plugins can import: arguments, logging, returning a result, and **clipboard read/write**. Clipboard is the most basic primitive (`uuid` copying a new UUID), so it ships with the SDK rather than as a separate feature.
+- [x] **Must: Declared arguments.** Plugins describe their arguments (`name`, `type`, `optional`) so the UI shows a hint like `base64 <text>`.
+- [x] **Should: Quick answers.** Inline math and unit conversion as a result row you can copy with `Enter`. Timezones are left for later: they need a timezone database.
+- [x] **Should: Quicklinks and web search.** `g query`, `yt query`, and custom URL templates with `{query}`. Cheap to build and used constantly.
+- [x] **Should: Result actions.** `Tab` or `Ctrl+K` opens a secondary action menu (copy output, run as admin, reveal in Explorer).
 - [ ] **Could: Plugin scaffolding.** `keydeck new plugin` and a dev mode that shows plugin console output in the UI.
 
 ### v0.3 "Shareable": other people can install it

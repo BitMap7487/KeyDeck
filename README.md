@@ -34,7 +34,10 @@
 - If Node.js is missing, the launcher shows a help panel with a **Get Node.js** button and **Check again**, which reloads the plugins without a restart. On the very first start a short tip says what to try
 - The launcher opens centered on the monitor that has the mouse cursor, at the same size on every screen
 - Only one instance runs: starting KeyDeck again opens the launcher of the running one
-- Arguments after the trigger are passed to the plugin: `echo hello "big world"` runs `echo` with `["hello", "big world"]`
+- Arguments after the trigger are passed to the plugin: `echo hello "big world"` runs `echo` with `["hello", "big world"]`. Plugins that declare their arguments show a hint while you type (`base64 <text>`)
+- **Quick answers:** sums (`12 * (3 + 4)`, `2^10`) and unit conversions (`10 km to mi`, `100 c to f`, `1 gib to mb`) are answered on top of the list. `Enter` copies the answer
+- **Quicklinks:** `g cats` searches Google, and `ddg`, `yt`, `wiki` and `gh` work the same way. Add your own in `config.json`
+- **Actions:** `Tab` (or `Ctrl + K`) opens a menu for the selected result: run a plugin and copy its output, show a plugin or app in Explorer, run an app as administrator, or copy a quicklink
 
 </details>
 
@@ -45,12 +48,17 @@
 Drop a `.js` file in `%APPDATA%\KeyDeck\plugins` and it shows up, even while the launcher is open.
 
 ```js
-module.exports = {
-    trigger: 'echo',
-    title: 'Echo Command',
-    description: 'Returns whatever text you type after the trigger',
+const keydeck = require('keydeck');
 
-    execute: async (args) => ({ success: true, output: args.join(' ') }),
+module.exports = {
+    trigger: 'base64',
+    title: 'Base64 encode',
+    args: ['text'],
+
+    execute: async (args, { text }) => {
+        keydeck.clipboard.write(Buffer.from(text).toString('base64'));
+        return keydeck.ok('Copied to the clipboard');
+    },
 };
 ```
 
@@ -65,8 +73,10 @@ A plugin is one `.js` file (or a folder with an `index.js`) in the plugins folde
 - **Folder:** `%APPDATA%\KeyDeck\plugins`. It is created on first launch and filled with a few starter plugins (including one, `plugins`, that opens the folder). Set `KEYDECK_PLUGINS_DIR` to use a different one. An existing folder is never overwritten.
 - **Loading:** every `.js`, `.cjs` and `.mjs` file is loaded (CommonJS and ES modules both work). Files starting with `.` or `_` are skipped, so `_helpers.js` is a safe place for shared code. A plugin that is broken or missing `trigger`/`execute` is reported in the launcher and the rest keep working.
 - **`trigger`** is what you type to run it. A trigger of two words like `docker restart` is matched as a whole, anything typed after it becomes `args`. `title` and `description` are shown in the result list.
-- **Arguments** are split on spaces, and quotes keep words together.
-- **Result:** `execute` returns `{ success, output }` (or just a value). It is logged and shown in the notification; `success: false` or a thrown error is shown as a failure.
+- **Arguments** are split on spaces, and quotes keep words together. They arrive as a list in `execute(args)`.
+- **Declared arguments** (optional): `args: ['text', { name: 'count', type: 'number', optional: true }, { name: 'words', rest: true }]`. The launcher shows them as a hint (`<text> [count] <words...>`), KeyDeck checks them before the plugin runs (a missing argument or a number that is not a number gives a usage message), and `execute(args, input)` gets them by name in `input`, with numbers converted and a `rest` argument as a list.
+- **Result:** `execute` returns `{ success, output }` (or just a value). It is logged and shown in the notification; `success: false` or a thrown error is shown as a failure. Return `copy: 'text'` to put text on the clipboard.
+- **SDK:** `require('keydeck')` (or `import keydeck from 'keydeck'`) gives `ok(output)` and `fail(error)` to build a result, `log` and `warn`, `clipboard.write(text)` (set when the plugin is done) and `await clipboard.read()`, and `pluginsDir`. It is written next to the plugins folder on every start.
 - **Environment:** plugins run in the background with no window. `process.env.KEYDECK_PLUGINS_DIR` is set to the plugins folder.
 - **Logs:** Rust and plugin output is written to the terminal in `tauri dev`, and to `%LOCALAPPDATA%\com.keydeck.app\logs\KeyDeck.log`.
 - **Requires [Node.js](https://nodejs.org)** on your `PATH`. If it is missing, the launcher explains how to fix it.
@@ -98,7 +108,11 @@ Test with `cargo test` in `src-tauri`, build with `npm run tauri build`.
     "np": "notepad"
   },
   "pathPrograms": true,
-  "hide": ["git-*"]
+  "hide": ["git-*"],
+  "quicklinks": {
+    "g": "https://www.google.com/search?q={query}",
+    "mail": "https://outlook.live.com/mail/"
+  }
 }
 ```
 
@@ -106,13 +120,14 @@ Test with `cargo test` in `src-tauri`, build with `npm run tauri build`.
 - **`aliases`:** short names for longer commands. With `"dr": "docker restart"`, typing `dr web` runs `docker restart web`. Only the first word is replaced, ignoring case, and a name must be a single word. Command history keeps what you typed (`dr web`). The built-in `alias <name> <command>` command writes the alias into `config.json` for you (keeping everything else in the file) and applies it at once.
 - **`pathPrograms`:** set to `false` to leave programs found on `PATH` (`git`, `ping`, ...) out of the results entirely. Default `true`.
 - **`hide`:** names of apps and programs to never show, not case-sensitive. `*` matches any run of characters and `?` one character, so `"git-*"` hides `git-gui` and `git-lfs`, and `"Discord"` hides exactly that app. Plugins and KeyDeck's own commands are never hidden.
+- **`quicklinks`:** a keyword and the URL it opens. `{query}` is replaced by what you type after the keyword (`g cats`), and a URL without it is a bookmark. Typing only the keyword of a search opens the site. Your list replaces the default one (`g`, `ddg`, `yt`, `wiki`, `gh`), so copy the ones you want to keep. A keyword must be a single word and the URL must start with `https://` or `http://`.
 - The log shows the hotkey and the number of aliases loaded at startup, and **Reload config** shows them in a notification. Use **Reload config** in the tray menu to apply changes without restarting. A broken file never stops KeyDeck from starting; it falls back to the defaults and shows what is wrong.
 
 </details>
 
 ## <img src="assets/title-roadmap.svg" width="848" alt="Roadmap">
 
-<img src="assets/roadmap.svg" width="848" alt="v0.1 Trustworthy: 9 of 9 done. v0.2 Daily driver: 4 of 10 done. v0.3 Shareable: 0 of 9 done.">
+<img src="assets/roadmap.svg" width="848" alt="v0.1 Trustworthy: 9 of 9 done. v0.2 Daily driver: 9 of 10 done. v0.3 Shareable: 0 of 9 done.">
 
 [Full roadmap](ROADMAP.md)
 
