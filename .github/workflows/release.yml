@@ -1,0 +1,78 @@
+name: Release
+
+# Push a tag such as v0.2.0 that matches the version in tauri.conf.json. The installer, a portable
+# exe and latest.json (what installed copies check for updates) are published as a release.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag and the update key
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match version $version in tauri.conf.json" }
+          if ((Get-Content src-tauri/tauri.conf.json -Raw) -match 'REPLACE_WITH_THE_PUBLIC_KEY') { throw "Put the public update key in tauri.conf.json first" }
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw "The TAURI_SIGNING_PRIVATE_KEY secret is missing" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm run lint
+      - run: cargo test --locked
+        working-directory: src-tauri
+      - name: Download Node.js for the installer
+        shell: pwsh
+        run: |
+          $releases = Invoke-RestMethod https://nodejs.org/dist/index.json
+          $release = ($releases | ForEach-Object { $_ } | Where-Object { $_.lts } | Select-Object -First 1).version
+          if ($release -notmatch '^v\d+\.\d+\.\d+$') { throw "Could not find the current Node.js LTS (got '$release')" }
+          New-Item -ItemType Directory -Force src-tauri/node | Out-Null
+          Invoke-WebRequest "https://nodejs.org/dist/$release/win-x64/node.exe" -OutFile src-tauri/node/node.exe
+          $sums = (Invoke-WebRequest "https://nodejs.org/dist/$release/SHASUMS256.txt").Content
+          $expected = (($sums -split "`n") | Where-Object { $_ -match '\swin-x64/node\.exe$' }) -replace '\s.*$', ''
+          $actual = (Get-FileHash src-tauri/node/node.exe -Algorithm SHA256).Hash.ToLower()
+          if (-not $expected -or $expected -ne $actual) { throw "Checksum of node.exe $release does not match" }
+          Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$release/LICENSE" -OutFile src-tauri/node/LICENSE
+          "NODE_RELEASE=$release" >> $env:GITHUB_ENV
+      - run: npm run tauri build -- --bundles nsis --config src-tauri/tauri.node.conf.json --config src-tauri/tauri.release.conf.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v$env:VERSION"
+          $setup = "src-tauri/target/release/bundle/nsis/KeyDeck_$($env:VERSION)_x64-setup.exe"
+          $portable = "KeyDeck_$($env:VERSION)_x64-portable.exe"
+          Copy-Item src-tauri/target/release/KeyDeck.exe $portable
+          $latest = [ordered]@{
+            version = $env:VERSION
+            notes = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$tag"
+            pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = @{
+              'windows-x86_64' = @{
+                signature = (Get-Content "$setup.sig" -Raw).Trim()
+                url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/KeyDeck_$($env:VERSION)_x64-setup.exe"
+              }
+            }
+          }
+          $latest | ConvertTo-Json -Depth 4 | Set-Content latest.json -Encoding utf8NoBOM
+          $notes = "The installer includes Node.js $env:NODE_RELEASE. The portable exe needs Node.js installed for plugins. Neither is code-signed, so Windows SmartScreen asks before the first start."
+          gh release create $tag $setup $portable latest.json --title "KeyDeck $tag" --notes $notes --generate-notes

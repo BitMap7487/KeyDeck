@@ -20,6 +20,7 @@ const ID_CONFIG: &str = "config";
 const ID_RELOAD: &str = "reload";
 const ID_LOGS: &str = "logs";
 const ID_AUTOSTART: &str = "autostart";
+const ID_UPDATE: &str = "update";
 const ID_QUIT: &str = "quit";
 
 /// The disabled menu line that says whether the hotkey is registered.
@@ -38,6 +39,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let autostart = CheckMenuItemBuilder::with_id(ID_AUTOSTART, "Launch at login")
         .checked(app.autolaunch().is_enabled().unwrap_or(false))
         .build(app)?;
+    let update = MenuItemBuilder::with_id(ID_UPDATE, "Check for updates").build(app)?;
     let quit = MenuItemBuilder::with_id(ID_QUIT, "Quit KeyDeck").build(app)?;
 
     let menu = MenuBuilder::new(app)
@@ -50,6 +52,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .item(&reload)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&autostart)
+        .item(&update)
         .item(&quit)
         .build()?;
 
@@ -64,6 +67,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             ID_CONFIG => open_config(),
             ID_RELOAD => crate::reload_config(app, true),
             ID_AUTOSTART => toggle_autostart(app),
+            ID_UPDATE => crate::updates::check(app, true),
             ID_QUIT => quit_app(app),
             _ => {}
         })

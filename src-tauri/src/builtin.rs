@@ -31,6 +31,7 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("clear", "KeyDeck: Clear history", "Forget command history and your frequently used list", "clear history reset forget erase usage frequent recent"),
     ("plugins", "KeyDeck: Open plugins folder", "Where your plugins live", "plugins plugin folder directory open scripts"),
     ("logs", "KeyDeck: View logs", "Open the log folder", "logs log view open debug folder"),
+    ("update", "KeyDeck: Check for updates", "Download and install a newer version", "update updates upgrade version check"),
     ("autostart", "KeyDeck: Toggle launch at login", "Start KeyDeck when Windows starts", "autostart startup login launch boot toggle"),
     ("quit", "KeyDeck: Quit", "Exit KeyDeck completely", "quit exit close stop shutdown"),
 ];
@@ -262,6 +263,7 @@ pub fn run(app: &AppHandle, name: &str, query: &str) {
         "plugins" => tray::open_plugins_folder(app),
         "logs" => tray::open_logs(app),
         "autostart" => tray::toggle_autostart(app),
+        "update" => crate::updates::check(app, true),
         "quit" => tray::quit_app(app),
         other => log::warn!("unknown built-in command: {other}"),
     }
@@ -402,6 +404,7 @@ mod tests {
     #[test]
     fn refresh_is_found_by_its_own_words_and_not_confused_with_reload() {
         assert_eq!(ids("refresh"), ["builtin:refresh"]);
+        assert_eq!(ids("upgrade"), ["builtin:update"]);
         assert_eq!(ids("rescan apps"), ["builtin:refresh"]);
         assert_eq!(ids("reload"), ["builtin:reload"]);
     }

@@ -10,6 +10,7 @@ mod query;
 mod state;
 mod toast;
 mod tray;
+mod updates;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, RwLock};
@@ -638,6 +639,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_launcher(app)))
         .plugin(tauri_plugin_log::Builder::new().level(log::LevelFilter::Info).build())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -669,6 +671,10 @@ pub fn run() {
             reload_config(handle, false);
             // Index apps in the background; the launcher re-searches when it is done.
             refresh_plugins(handle);
+            // A development build would always find the released version newer.
+            if !cfg!(debug_assertions) {
+                updates::check(handle, false);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
