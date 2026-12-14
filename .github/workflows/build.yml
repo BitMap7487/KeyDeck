@@ -31,7 +31,9 @@ jobs:
       - name: Download Node.js for the installer
         shell: pwsh
         run: |
-          $release = (Invoke-RestMethod https://nodejs.org/dist/index.json | Where-Object { $_.lts } | Select-Object -First 1).version
+          $releases = Invoke-RestMethod https://nodejs.org/dist/index.json
+          $release = ($releases | ForEach-Object { $_ } | Where-Object { $_.lts } | Select-Object -First 1).version
+          if ($release -notmatch '^v\d+\.\d+\.\d+$') { throw "Could not find the current Node.js LTS (got '$release')" }
           New-Item -ItemType Directory -Force src-tauri/node | Out-Null
           Invoke-WebRequest "https://nodejs.org/dist/$release/win-x64/node.exe" -OutFile src-tauri/node/node.exe
           $sums = (Invoke-WebRequest "https://nodejs.org/dist/$release/SHASUMS256.txt").Content
