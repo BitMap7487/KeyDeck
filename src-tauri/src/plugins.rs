@@ -6,6 +6,7 @@
 //! and once per run to execute it. Plugins can `require('keydeck')`, a small SDK (`keydeck.js`)
 //! that is written next to the runner.
 
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io;
@@ -416,11 +417,18 @@ pub struct Registry {
     dir: PathBuf,
     inner: RwLock<Inner>,
     first_run: AtomicBool,
+    /// Triggers switched off in the settings; they are loaded but never offered.
+    disabled: RwLock<HashSet<String>>,
 }
 
 impl Registry {
     pub fn new(dir: PathBuf) -> Self {
-        Registry { dir, inner: RwLock::new(Inner::default()), first_run: AtomicBool::new(false) }
+        Registry {
+            dir,
+            inner: RwLock::new(Inner::default()),
+            first_run: AtomicBool::new(false),
+            disabled: RwLock::new(HashSet::new()),
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -458,7 +466,17 @@ impl Registry {
     }
 
     pub fn candidates(&self) -> Vec<Candidate> {
-        self.inner.read().unwrap().plugins.iter().map(Plugin::candidate).collect()
+        let disabled = self.disabled.read().unwrap();
+        self.inner.read().unwrap().plugins.iter().filter(|p| !disabled.contains(&p.trigger)).map(Plugin::candidate).collect()
+    }
+
+    /// Every loaded plugin, switched off or not, for the settings screen.
+    pub fn plugins(&self) -> Vec<Plugin> {
+        self.inner.read().unwrap().plugins.clone()
+    }
+
+    pub fn set_disabled(&self, triggers: &[String]) {
+        *self.disabled.write().unwrap() = triggers.iter().cloned().collect();
     }
 
     #[cfg(test)]
@@ -594,6 +612,19 @@ mod tests {
 
         let hits = registry.search("dckr rstrt");
         assert_eq!(triggers(&hits).first(), Some(&"docker restart"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn switched_off_plugins_are_listed_but_not_offered() {
+        let dir = temp_plugins_dir("disabled");
+        let registry = Registry::new(dir.clone());
+        registry.init();
+        registry.set_disabled(&["echo".to_string()]);
+        assert!(registry.search("echo").iter().all(|hit| hit.id != "plugin:echo"));
+        assert!(registry.plugins().iter().any(|p| p.trigger == "echo"));
+        registry.set_disabled(&[]);
+        assert!(registry.search("echo").iter().any(|hit| hit.id == "plugin:echo"));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

@@ -21,6 +21,7 @@ const ID_RELOAD: &str = "reload";
 const ID_LOGS: &str = "logs";
 const ID_AUTOSTART: &str = "autostart";
 const ID_UPDATE: &str = "update";
+const ID_SETTINGS: &str = "settings";
 const ID_QUIT: &str = "quit";
 
 /// The disabled menu line that says whether the hotkey is registered.
@@ -33,6 +34,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItemBuilder::with_id(ID_OPEN, "Open KeyDeck").build(app)?;
     let hotkey = MenuItemBuilder::new("Hotkey: …").enabled(false).build(app)?;
     let plugins = MenuItemBuilder::with_id(ID_PLUGINS, "Open plugins folder").build(app)?;
+    let settings = MenuItemBuilder::with_id(ID_SETTINGS, "Settings").build(app)?;
     let config = MenuItemBuilder::with_id(ID_CONFIG, "Open config file").build(app)?;
     let reload = MenuItemBuilder::with_id(ID_RELOAD, "Reload config").build(app)?;
     let logs = MenuItemBuilder::with_id(ID_LOGS, "View logs").build(app)?;
@@ -45,6 +47,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .item(&open)
         .item(&hotkey)
+        .item(&settings)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&plugins)
         .item(&logs)
@@ -62,6 +65,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             ID_OPEN => crate::open_launcher(app),
+            ID_SETTINGS => crate::settings::open(app, "general"),
             ID_PLUGINS => open_plugins_folder(app),
             ID_LOGS => open_logs(app),
             ID_CONFIG => open_config(),
@@ -72,13 +76,15 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
+            // Left click opens the quick settings panel; right click shows the menu.
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
+                position,
                 ..
             } = event
             {
-                crate::open_launcher(tray.app_handle());
+                crate::panel::toggle(tray.app_handle(), position.x, position.y);
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -130,11 +136,16 @@ pub(crate) fn quit_app(app: &AppHandle) {
     });
 }
 
-/// Flip "Launch at login" in the Windows startup registry, and make the check mark show what
-/// actually happened (the menu flips it on click, even when the change fails).
+/// Flip "Launch at login" in the Windows startup registry.
 pub(crate) fn toggle_autostart(app: &AppHandle) {
+    let enable = !app.autolaunch().is_enabled().unwrap_or(false);
+    set_autostart(app, enable);
+}
+
+/// Switch "Launch at login" on or off, and make the check mark show what actually happened (the
+/// menu flips it on click, even when the change fails). Returns whether it is on now.
+pub(crate) fn set_autostart(app: &AppHandle, enable: bool) -> bool {
     let autolaunch = app.autolaunch();
-    let enable = !autolaunch.is_enabled().unwrap_or(false);
     let result = if enable { autolaunch.enable() } else { autolaunch.disable() };
     if let Err(err) = &result {
         warn!("could not change launch at login: {err}");
@@ -147,9 +158,11 @@ pub(crate) fn toggle_autostart(app: &AppHandle) {
             },
         );
     }
+    let enabled = autolaunch.is_enabled().unwrap_or(false);
     if let Some(item) = app.try_state::<AutostartItem>() {
-        let _ = item.0.set_checked(autolaunch.is_enabled().unwrap_or(false));
+        let _ = item.0.set_checked(enabled);
     }
+    enabled
 }
 
 /// Open config.json in Notepad (it is created at startup, so it always exists).

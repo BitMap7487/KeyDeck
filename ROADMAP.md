@@ -66,8 +66,8 @@ How to read it: the **Done** section is what exists today. Each release has a go
 
 - [ ] **Must: Installer and portable `.exe`.** Produced by `tauri build` in CI, with a versioned release.
 - [x] **Must: Decide on the Node.js dependency.** Decided: the installer bundles the current Node.js LTS, which is used only when no Node.js is installed. Plugins and the SDK stay exactly as they are. Deno or Bun would be just as big and less compatible, and an engine inside Rust would take away what plugins need (files, processes).
-- [ ] **Should: Auto-update** through the Tauri updater.
-- [ ] **Should: Settings GUI.** Hotkey, enable/disable individual plugins, launch at login. Builds on the config file from Sprint 2.
+- [x] **Should: Auto-update** through the Tauri updater. Releases come from the Release workflow (push a `v*` tag); installed copies check `latest.json` of the newest release, signed with the update key.
+- [x] **Should: Settings GUI.** A settings window (hotkey, plugins on or off, aliases, quicklinks, hidden apps, launch at login, update check) and a quick panel on the tray icon. Both save to the config file from Sprint 2.
 
 **Sprint 6: Safe plugins and speed**
 

@@ -5,8 +5,10 @@ mod catalog;
 mod config;
 mod filter;
 mod links;
+mod panel;
 mod plugins;
 mod query;
+mod settings;
 mod state;
 mod toast;
 mod tray;
@@ -31,7 +33,7 @@ const SHOWN_EVENT: &str = "keydeck://shown";
 /// Emitted after the window is hidden, so the frontend can clear its state.
 const HIDDEN_EVENT: &str = "keydeck://hidden";
 /// Emitted when the plugins folder changed and the registry was reloaded.
-const PLUGINS_CHANGED_EVENT: &str = "keydeck://plugins-changed";
+pub(crate) const PLUGINS_CHANGED_EVENT: &str = "keydeck://plugins-changed";
 
 /// How long the list of apps is reused before it is rebuilt in the background.
 const APPS_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
@@ -590,6 +592,9 @@ pub(crate) fn reload_config(app: &AppHandle, announce: bool) {
         *store.0.write().unwrap() = quicklinks;
     }
     let alias_count = aliases.len();
+    if let Some(registry) = app.try_state::<Registry>() {
+        registry.set_disabled(&loaded.config.disabled_plugins);
+    }
     if let Some(filters) = app.try_state::<Filters>() {
         *filters.0.write().unwrap() =
             filter::FilterSet::new(loaded.config.path_programs, &loaded.config.hide);
@@ -663,16 +668,18 @@ pub fn run() {
             app.manage(Quicklinks(RwLock::new(BTreeMap::new())));
             app.manage(ToastState::new());
             app.manage(ActiveHotkey(Mutex::new(None)));
+            app.manage(settings::OpenTab(Mutex::new("general".into())));
 
             let handle = app.handle();
             watch_plugins(handle);
             toast::create_window(handle)?;
+            panel::create_window(handle)?;
             tray::build(handle)?;
             reload_config(handle, false);
             // Index apps in the background; the launcher re-searches when it is done.
             refresh_plugins(handle);
             // A development build would always find the released version newer.
-            if !cfg!(debug_assertions) {
+            if !cfg!(debug_assertions) && config::load(&config::config_path()).config.check_updates {
                 updates::check(handle, false);
             }
             Ok(())
@@ -690,10 +697,27 @@ pub fn run() {
             toast::get_toasts,
             toast::dismiss_toast,
             toast::resize_toast,
-            toast::copy_text
+            toast::copy_text,
+            settings::get_settings,
+            settings::save_settings,
+            settings::set_launch_at_login,
+            settings::check_for_updates,
+            settings::open_config_file,
+            settings::open_plugins_folder,
+            settings::open_settings,
+            panel::resize_panel,
+            panel::hide_panel,
+            panel::panel_action
         ])
         .on_window_event(|window, event| {
             // Auto-hide when the user clicks away.
+            if window.label() == panel::LABEL {
+                if let WindowEvent::Focused(false) = event {
+                    if let Some(panel) = window.app_handle().get_webview_window(panel::LABEL) {
+                        panel::hide_on_blur(&panel);
+                    }
+                }
+            }
             if window.label() == "main" {
                 if let WindowEvent::Focused(false) = event {
                     if let Some(main) = window.app_handle().get_webview_window("main") {

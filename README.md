@@ -26,7 +26,9 @@
 - Result list that grows the window downward, with `Up`/`Down` to select and `Enter` to run
 - `Enter` closes the launcher instantly and runs the plugin in the background; whatever it prints and returns is logged
 - Plugins are plain Node.js files, auto-loaded from a folder: no registration step. New and edited plugins are picked up automatically, even while the launcher is open
-- System tray icon with Open KeyDeck, hotkey status, Open plugins folder, View logs and Quit. Left-click opens the launcher
+- **Settings window:** change the hotkey (click Change and press the keys), switch plugins on or off, edit aliases, quicklinks and hidden apps, and turn launch at login, programs on `PATH` and the update check on or off. Open it from the tray menu, the tray panel or by typing `settings`. Changes are saved to `config.json` right away
+- **Tray panel:** left-click the tray icon for the quick switches, the hotkey, links into the settings window, Check for updates and Quit. Right-click still shows the tray menu with Open KeyDeck, hotkey status, Settings, Open plugins folder, View logs and Quit
+- **Updates:** KeyDeck looks for a newer release when it starts and says so; Check for updates (tray, panel, settings or `update` in the launcher) installs it and restarts
 - After a plugin runs, a small notification in the bottom-right corner shows its output or why it failed, with a Copy button. Up to three notifications stack, newest at the bottom, each with its own timer; a fourth pushes the oldest out. They never take focus, and plugins that return nothing stay quiet
 - If `Alt + Space` cannot be registered (another program owns it), the tray menu and a notification say so, and the log has the reason
 - Settings live in `%APPDATA%\KeyDeck\config.json`, created on first start. `hotkey` rebinds the shortcut (for example `"Ctrl+Shift+K"`); the tray has Open config file and Reload config
@@ -112,7 +114,9 @@ Test with `cargo test` in `src-tauri`, build with `npm run tauri build`. To bund
   "quicklinks": {
     "g": "https://www.google.com/search?q={query}",
     "mail": "https://outlook.live.com/mail/"
-  }
+  },
+  "disabledPlugins": ["echo"],
+  "checkUpdates": true
 }
 ```
 
@@ -121,13 +125,15 @@ Test with `cargo test` in `src-tauri`, build with `npm run tauri build`. To bund
 - **`pathPrograms`:** set to `false` to leave programs found on `PATH` (`git`, `ping`, ...) out of the results entirely. Default `true`.
 - **`hide`:** names of apps and programs to never show, not case-sensitive. `*` matches any run of characters and `?` one character, so `"git-*"` hides `git-gui` and `git-lfs`, and `"Discord"` hides exactly that app. Plugins and KeyDeck's own commands are never hidden.
 - **`quicklinks`:** a keyword and the URL it opens. `{query}` is replaced by what you type after the keyword (`g cats`), and a URL without it is a bookmark. Typing only the keyword of a search opens the site. Your list replaces the default one (`g`, `ddg`, `yt`, `wiki`, `gh`), so copy the ones you want to keep. A keyword must be a single word and the URL must start with `https://` or `http://`.
+- **`disabledPlugins`:** triggers of plugins that stay in the folder but never show up. The settings window fills this in when you switch a plugin off.
+- **`checkUpdates`:** set to `false` to stop KeyDeck looking for a newer version when it starts. Default `true`.
 - The log shows the hotkey and the number of aliases loaded at startup, and **Reload config** shows them in a notification. Use **Reload config** in the tray menu to apply changes without restarting. A broken file never stops KeyDeck from starting; it falls back to the defaults and shows what is wrong.
 
 </details>
 
 ## <img src="assets/title-roadmap.svg" width="848" alt="Roadmap">
 
-<img src="assets/roadmap.svg" width="848" alt="v0.1 Trustworthy: 9 of 9 done. v0.2 Daily driver: 9 of 10 done. v0.3 Shareable: 1 of 9 done.">
+<img src="assets/roadmap.svg" width="848" alt="v0.1 Trustworthy: 9 of 9 done. v0.2 Daily driver: 9 of 10 done. v0.3 Shareable: 3 of 9 done.">
 
 [Full roadmap](ROADMAP.md)
 

@@ -25,6 +25,10 @@ pub struct Config {
     pub hide: Vec<String>,
     /// Keywords that open a URL, e.g. `"g": "https://www.google.com/search?q={query}"`.
     pub quicklinks: BTreeMap<String, String>,
+    /// Triggers of plugins that are switched off: they stay in the folder but never show up.
+    pub disabled_plugins: Vec<String>,
+    /// Look for a newer KeyDeck when it starts.
+    pub check_updates: bool,
 }
 
 impl Default for Config {
@@ -35,6 +39,8 @@ impl Default for Config {
             path_programs: true,
             hide: Vec::new(),
             quicklinks: crate::links::defaults(),
+            disabled_plugins: Vec::new(),
+            check_updates: true,
         }
     }
 }
@@ -191,6 +197,31 @@ pub fn load(path: &Path) -> Loaded {
     }
 }
 
+/// Save the settings screen's config. Keys KeyDeck does not know are kept, and a file that is not
+/// valid JSON is left alone, so a typo you are fixing by hand is never overwritten.
+pub fn save(path: &Path, config: &Config) -> Result<(), String> {
+    parse_hotkey(&config.hotkey).map_err(|reason| format!("\"{}\" cannot be the hotkey: {reason}.", config.hotkey))?;
+    let mut root = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+            .map_err(|err| format!("{} is not valid JSON ({err}). Fix it first.", path.display()))?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
+    };
+    let object = root.as_object_mut().ok_or_else(|| format!("{} must contain a JSON object.", path.display()))?;
+    if let serde_json::Value::Object(fields) = serde_json::to_value(config).map_err(|e| e.to_string())? {
+        object.extend(fields);
+    }
+    let mut out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    out.push('\n');
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, out)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|err| format!("Could not save {}: {err}", path.display()))
+}
+
 fn write_default(path: &Path, config: &Config) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -239,6 +270,29 @@ mod tests {
         assert_eq!(load(&path).config.hotkey, "Ctrl+Shift+K");
         std::fs::write(&path, "{}").unwrap();
         assert_eq!(load(&path).config.hotkey, DEFAULT_HOTKEY);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn saving_keeps_unknown_keys_and_refuses_bad_input() {
+        let path = temp_file("save");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{ "hotkey": "Alt+Space", "future": 1 }"#).unwrap();
+        let mut config = load(&path).config;
+        assert!(config.check_updates);
+        config.disabled_plugins = vec!["echo".into()];
+        config.check_updates = false;
+        save(&path, &config).unwrap();
+        assert_eq!(load(&path).config, config);
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["future"], 1);
+        assert_eq!(saved["disabledPlugins"][0], "echo");
+
+        config.hotkey = "Space".into();
+        assert!(save(&path, &config).unwrap_err().contains("modifier"));
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(save(&path, &Config::default()).unwrap_err().contains("not valid JSON"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

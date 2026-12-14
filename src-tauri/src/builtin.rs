@@ -25,12 +25,13 @@ const BIAS: i32 = 10_000;
 const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("alias", "KeyDeck: Add alias", ALIAS_USAGE, "alias aliases shortcut shortcuts create add new"),
     ("unalias", "KeyDeck: Remove alias", UNALIAS_USAGE, "unalias remove delete rm shortcut shortcuts"),
-    ("config", "KeyDeck: Open config file", "Hotkey and aliases, in Notepad", "config configuration settings preferences options hotkey open file"),
-    ("reload", "KeyDeck: Reload config", "Apply changes made to config.json", "reload apply config configuration settings"),
+    ("config", "KeyDeck: Open config file", "Hotkey and aliases, in Notepad", "config configuration hotkey open file json"),
+    ("reload", "KeyDeck: Reload config", "Apply changes made to config.json", "reload apply config configuration"),
     ("refresh", "KeyDeck: Refresh apps", "Look for newly installed apps and programs now", "refresh rescan reindex update apps applications programs index"),
     ("clear", "KeyDeck: Clear history", "Forget command history and your frequently used list", "clear history reset forget erase usage frequent recent"),
     ("plugins", "KeyDeck: Open plugins folder", "Where your plugins live", "plugins plugin folder directory open scripts"),
     ("logs", "KeyDeck: View logs", "Open the log folder", "logs log view open debug folder"),
+    ("settings", "KeyDeck: Settings", "Change the hotkey, plugins, aliases and more", "settings preferences options"),
     ("update", "KeyDeck: Check for updates", "Download and install a newer version", "update updates upgrade version check"),
     ("autostart", "KeyDeck: Toggle launch at login", "Start KeyDeck when Windows starts", "autostart startup login launch boot toggle"),
     ("quit", "KeyDeck: Quit", "Exit KeyDeck completely", "quit exit close stop shutdown"),
@@ -264,6 +265,7 @@ pub fn run(app: &AppHandle, name: &str, query: &str) {
         "logs" => tray::open_logs(app),
         "autostart" => tray::toggle_autostart(app),
         "update" => crate::updates::check(app, true),
+        "settings" => crate::settings::open(app, "general"),
         "quit" => tray::quit_app(app),
         other => log::warn!("unknown built-in command: {other}"),
     }
@@ -295,7 +297,7 @@ mod tests {
     fn commands_are_found_by_the_start_of_their_words() {
         assert_eq!(ids("config"), ["builtin:config", "builtin:reload"]);
         assert_eq!(ids("conf"), ["builtin:config", "builtin:reload"]);
-        assert_eq!(ids("settings"), ["builtin:config", "builtin:reload"]);
+        assert_eq!(ids("settings"), ["builtin:settings"]);
         assert_eq!(ids("quit"), ["builtin:quit"]);
         assert_eq!(ids("open plugins"), ["builtin:plugins"]);
         // A whole-word match beats a word start: "log" is "logs" before it is "login".
@@ -405,6 +407,7 @@ mod tests {
     fn refresh_is_found_by_its_own_words_and_not_confused_with_reload() {
         assert_eq!(ids("refresh"), ["builtin:refresh"]);
         assert_eq!(ids("upgrade"), ["builtin:update"]);
+        assert_eq!(ids("preferences"), ["builtin:settings"]);
         assert_eq!(ids("rescan apps"), ["builtin:refresh"]);
         assert_eq!(ids("reload"), ["builtin:reload"]);
     }
