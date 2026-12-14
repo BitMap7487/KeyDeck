@@ -26,12 +26,8 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
-      - run: cargo test
+      - run: cargo test --locked
         working-directory: src-tauri
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Cargo.lock
-          path: src-tauri/Cargo.lock
       - name: Download Node.js for the installer
         shell: pwsh
         run: |
