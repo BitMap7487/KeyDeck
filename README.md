@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/demo.svg" width="848" alt="KeyDeck, a keyboard launcher for Windows: press Alt + Space anywhere, type, and run">
+  <img src="assets/demo.svg" width="848" alt="KeyDeck, a keyboard launcher for Windows: press Alt + Space, type, run. A pixel art dachshund sits on the launcher.">
 </p>
 
 > [!IMPORTANT]
 > KeyDeck is a paused prototype for Windows, built with Rust, Tauri, React and TypeScript. There is no installer or release yet.
 
-## What it does
+## <img src="assets/title-features.svg" width="848" alt="Features">
 
 <img src="assets/features.svg" width="848" alt="Fuzzy search: Type dckr rstrt, get docker restart. Apps and programs: Start Menu, Store apps and everything on PATH. Learns your habits: What you use often and recently moves up. Aliases and history: Make dr mean docker restart. Press Up to recall. Drop-in plugins: One .js file in a folder. No registration step. Stays out of the way: Tray icon, small notifications, launch at login.">
 
@@ -38,7 +38,9 @@
 
 </details>
 
-## Write a plugin in a minute
+## <img src="assets/title-plugins.svg" width="848" alt="Plugins">
+
+**Write one in a minute.**
 
 Drop a `.js` file in `%APPDATA%\KeyDeck\plugins` and it shows up, even while the launcher is open.
 
@@ -72,7 +74,7 @@ A plugin is one `.js` file (or a folder with an `index.js`) in the plugins folde
 
 </details>
 
-## Run it
+## <img src="assets/title-run.svg" width="848" alt="Run it">
 
 You need [Node.js](https://nodejs.org), [Rust](https://rustup.rs) (stable), Visual Studio 2022 or Build Tools with **Desktop development with C++** and a Windows SDK, and WebView2 (included in Windows 11).
 
@@ -108,12 +110,16 @@ Test with `cargo test` in `src-tauri`, build with `npm run tauri build`.
 
 </details>
 
-## Roadmap
+## <img src="assets/title-roadmap.svg" width="848" alt="Roadmap">
 
 <img src="assets/roadmap.svg" width="848" alt="v0.1 Trustworthy: 9 of 9 done. v0.2 Daily driver: 4 of 10 done. v0.3 Shareable: 0 of 9 done.">
 
 [Full roadmap](ROADMAP.md)
 
-## License
+## <img src="assets/title-license.svg" width="848" alt="License">
 
 [MIT](LICENSE)
+
+<p align="center">
+  <a href="https://github.com/BitMap7487"><img src="assets/footer.svg" width="360" alt="More on my profile"></a>
+</p>
