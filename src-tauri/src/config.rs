@@ -23,6 +23,8 @@ pub struct Config {
     /// Names of apps and programs to leave out of the results. `*` matches any run of
     /// characters, e.g. `"git-*"`. Not case-sensitive.
     pub hide: Vec<String>,
+    /// Keywords that open a URL, e.g. `"g": "https://www.google.com/search?q={query}"`.
+    pub quicklinks: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -32,6 +34,7 @@ impl Default for Config {
             aliases: BTreeMap::new(),
             path_programs: true,
             hide: Vec::new(),
+            quicklinks: crate::links::defaults(),
         }
     }
 }
@@ -345,6 +348,19 @@ mod tests {
         let config = load(&path).config;
         assert!(!config.path_programs);
         assert_eq!(config.hide, ["git-*", "Discord"]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn quicklinks_default_to_a_few_searches_and_can_be_replaced() {
+        let path = temp_file("quicklinks");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        assert!(load(&path).config.quicklinks.contains_key("g"));
+
+        std::fs::write(&path, r#"{ "quicklinks": { "mdn": "https://developer.mozilla.org/search?q={query}" } }"#).unwrap();
+        let links = load(&path).config.quicklinks;
+        assert_eq!(links.keys().collect::<Vec<_>>(), ["mdn"]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

@@ -84,6 +84,52 @@ impl AppIndex {
         };
         result.map(|_| ()).map_err(|err| format!("Could not start {name}: {err}"))
     }
+
+    /// The file behind this app (its shortcut or program), if it has one. Store apps do not.
+    pub fn file(&self, id: &str) -> Option<PathBuf> {
+        let entries = self.entries.read().unwrap();
+        match &entries.iter().find(|e| e.candidate.id == id)?.launch {
+            Launch::Shell(target) if !target.starts_with("shell:") => Some(PathBuf::from(target)),
+            Launch::Shell(_) => None,
+            Launch::Exe(path) => Some(path.clone()),
+        }
+    }
+
+    /// Start the app with administrator rights. Windows asks for permission first.
+    pub fn launch_as_admin(&self, id: &str, args: &[String]) -> Result<(), String> {
+        let file = self.file(id).ok_or_else(|| "This app cannot be run as administrator".to_string())?;
+        let quote = |text: &str| format!("'{}'", text.replace('\'', "''"));
+        let mut script = format!("Start-Process -FilePath {} -Verb RunAs", quote(&file.to_string_lossy()));
+        if !args.is_empty() {
+            let joined: Vec<String> = args.iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.clone() }).collect();
+            script.push_str(&format!(" -ArgumentList {}", quote(&joined.join(" "))));
+        }
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]).stdin(Stdio::null());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        cmd.spawn().map(|_| ()).map_err(|err| format!("Could not start {}: {err}", file.display()))
+    }
+}
+
+/// Open Explorer with the file selected.
+pub fn reveal(path: &Path) -> Result<(), String> {
+    let mut cmd = Command::new("explorer");
+    // Explorer wants `/select,"path"` as one argument, quoted its own way.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.raw_arg(format!("/select,\"{}\"", path.display()));
+    }
+    #[cfg(not(windows))]
+    cmd.arg(path.parent().unwrap_or(path));
+    cmd.spawn().map(|_| ()).map_err(|err| format!("Could not open Explorer: {err}"))
 }
 
 fn entry(id_prefix: &str, kind: Kind, name: &str, description: String, words: usize, bias: i32, launch: Launch) -> AppEntry {
@@ -98,6 +144,7 @@ fn entry(id_prefix: &str, kind: Kind, name: &str, description: String, words: us
             command_words: words,
             bias,
             strict: false,
+            params: Vec::new(),
         },
         launch,
     }
@@ -306,6 +353,21 @@ mod tests {
         assert_eq!(parse_start_apps(one).len(), 1);
         assert!(parse_start_apps("").is_empty());
         assert!(parse_start_apps("not json").is_empty());
+    }
+
+    #[test]
+    fn only_apps_with_a_file_can_be_revealed() {
+        let index = AppIndex::new();
+        *index.entries.write().unwrap() = vec![
+            entry("app", Kind::App, "Alpha", String::new(), 0, 0, Launch::Shell(r"C:\Start\Alpha.lnk".into())),
+            entry("app", Kind::App, "Photos", String::new(), 0, 0, Launch::Shell("shell:AppsFolder\\Photos!App".into())),
+            entry("exe", Kind::Exe, "tool", String::new(), 1, 0, Launch::Exe(PathBuf::from(r"C:\bin\tool.exe"))),
+        ];
+        assert_eq!(index.file("app:alpha"), Some(PathBuf::from(r"C:\Start\Alpha.lnk")));
+        assert_eq!(index.file("app:photos"), None);
+        assert_eq!(index.file("exe:tool"), Some(PathBuf::from(r"C:\bin\tool.exe")));
+        assert_eq!(index.file("app:gone"), None);
+        assert!(index.launch_as_admin("app:photos", &[]).is_err());
     }
 
     #[test]

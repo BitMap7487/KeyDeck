@@ -29,6 +29,10 @@ pub enum Kind {
     History,
     /// One of your aliases, listed by the `aliases` command.
     Alias,
+    /// A quick answer: a sum or a unit conversion.
+    Answer,
+    /// A quicklink: a web search or a bookmarked URL.
+    Link,
 }
 
 /// One thing that can be run.
@@ -52,6 +56,8 @@ pub struct Candidate {
     /// start of a word in `haystack`. Used for KeyDeck's own commands, which sit above everything
     /// else and so must only match on purpose.
     pub strict: bool,
+    /// The arguments it declares, as shown to the user: `<text>`, `[count]`, `<words...>`.
+    pub params: Vec<String>,
 }
 
 /// What the frontend sees for each search result.
@@ -62,16 +68,23 @@ pub struct SearchHit {
     pub title: String,
     pub description: String,
     pub label: String,
+    /// The declared arguments, for a hint like `base64 <text>`.
+    pub params: Vec<String>,
+    /// How many arguments the query already has, so the hint shows only the ones still to type.
+    pub given: usize,
 }
 
 impl Candidate {
-    pub fn hit(&self) -> SearchHit {
+    pub fn hit(&self, query: &str) -> SearchHit {
+        let given = if self.params.is_empty() { 0 } else { split_query(self.command_words, query).1.len() };
         SearchHit {
             id: self.id.clone(),
             kind: self.kind,
             title: self.title.clone(),
             description: self.description.clone(),
             label: self.label.clone(),
+            params: self.params.clone(),
+            given,
         }
     }
 }
@@ -122,7 +135,7 @@ pub fn rank<'a>(
             programs <= MAX_PROGRAM_RESULTS
         })
         .take(MAX_RESULTS)
-        .map(|(_, c)| c.hit())
+        .map(|(_, c)| c.hit(query))
         .collect()
 }
 
@@ -148,7 +161,7 @@ fn top_picks<'a>(candidates: impl Iterator<Item = &'a Candidate>, usage: &State,
     let by_id: std::collections::HashMap<&str, &Candidate> =
         candidates.map(|c| (c.id.as_str(), c)).collect();
     // Ids of things that were uninstalled or removed are simply not found.
-    usage.top(now, TOP_PICKS * 2).iter().filter_map(|id| by_id.get(id.as_str())).take(TOP_PICKS).map(|c| c.hit()).collect()
+    usage.top(now, TOP_PICKS * 2).iter().filter_map(|id| by_id.get(id.as_str())).take(TOP_PICKS).map(|c| c.hit("")).collect()
 }
 
 #[cfg(test)]
@@ -166,6 +179,7 @@ mod tests {
             command_words: words,
             bias,
             strict: false,
+            params: Vec::new(),
         }
     }
 

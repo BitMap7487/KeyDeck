@@ -50,7 +50,7 @@ export function ResultList({ id, hits, selected, onSelect, onRun }: Props) {
               <Key>↵</Key>
             ) : (
               <span className="shrink-0 font-mono text-[11px] text-muted/70">
-                {hit.label || hit.kind}
+                {[hit.label, ...hit.params].filter(Boolean).join(' ') || hit.kind}
               </span>
             )}
           </li>

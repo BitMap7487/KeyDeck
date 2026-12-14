@@ -1,15 +1,17 @@
+mod answers;
 mod apps;
 mod builtin;
 mod catalog;
 mod config;
 mod filter;
+mod links;
 mod plugins;
 mod query;
 mod state;
 mod toast;
 mod tray;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, RwLock};
 
 use apps::AppIndex;
@@ -19,6 +21,7 @@ use state::Store;
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent,
 };
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use toast::{Kind, Toast, ToastState};
 
@@ -164,13 +167,14 @@ fn watch_plugins(app: &AppHandle) {
     });
 }
 
-/// Everything that matches what was typed, best first.
+/// Everything that matches what was typed, best first. A sum or a conversion is answered on top.
 fn search_all(
     registry: &Registry,
     apps: &AppIndex,
     store: &Store,
     aliases: &Aliases,
     filters: &Filters,
+    quicklinks: &Quicklinks,
     query: &str,
 ) -> Vec<SearchHit> {
     // `!!` offers to repeat the last command.
@@ -185,14 +189,20 @@ fn search_all(
     let query = aliases.expand(query);
     let plugins = registry.candidates();
     let builtins = builtin::candidates(&query, &aliases.0.read().unwrap());
+    let links = links::candidates(&query, &quicklinks.0.read().unwrap());
     let apps = apps.entries();
     let filters = filters.0.read().unwrap();
     let usage = store.lock();
     let candidates = plugins
         .iter()
         .chain(builtins.iter())
+        .chain(links.iter())
         .chain(apps.iter().map(|entry| &entry.candidate).filter(|c| filters.allows(c)));
-    catalog::rank(candidates, &query, &usage, state::unix_now())
+    let mut hits = catalog::rank(candidates, &query, &usage, state::unix_now());
+    if let Some(answer) = answers::answer(&query) {
+        hits.insert(0, answer);
+    }
+    hits
 }
 
 #[tauri::command]
@@ -202,9 +212,10 @@ fn search(
     store: State<'_, Store>,
     aliases: State<'_, Aliases>,
     filters: State<'_, Filters>,
+    quicklinks: State<'_, Quicklinks>,
     query: String,
 ) -> Vec<SearchHit> {
-    search_all(&registry, &apps, &store, &aliases, &filters, &query)
+    search_all(&registry, &apps, &store, &aliases, &filters, &quicklinks, &query)
 }
 
 /// Id of the "run the last command" result.
@@ -217,6 +228,8 @@ fn rerun_hit(last: &state::HistoryEntry) -> SearchHit {
         title: "Run the last command".to_string(),
         description: last.query.clone(),
         label: "!!".to_string(),
+        params: Vec::new(),
+        given: 0,
     }
 }
 
@@ -243,17 +256,23 @@ fn run_command(
     store: State<'_, Store>,
     aliases: State<'_, Aliases>,
     filters: State<'_, Filters>,
+    quicklinks: State<'_, Quicklinks>,
     id: String,
     query: String,
 ) {
     hide_launcher(&window);
+
+    if let Some(value) = id.strip_prefix(answers::ID_PREFIX) {
+        copy_to_clipboard(&app, value, "Answer copied");
+        return;
+    }
 
     // A row of the `aliases` list runs what the alias stands for, as if its name had been typed.
     if id == builtin::NO_ALIASES_ID {
         return;
     }
     let (id, query) = if let Some(name) = id.strip_prefix(builtin::ALIAS_ROW_PREFIX) {
-        match search_all(&registry, &apps, &store, &aliases, &filters, name).into_iter().next() {
+        match search_all(&registry, &apps, &store, &aliases, &filters, &quicklinks, name).into_iter().next() {
             Some(hit) => (hit.id, name.to_string()),
             None => {
                 let body = format!("The alias {name} does not match anything you can run.");
@@ -281,25 +300,18 @@ fn run_command(
     // History keeps what was typed; the command itself runs with the alias expanded.
     let expanded = aliases.expand(&query);
 
-    if let Some(trigger) = id.strip_prefix(PLUGIN_ID_PREFIX) {
-        match registry.resolve(trigger, &expanded) {
-            Some((plugin, args)) => {
-                store.record(&id, &query);
-                registry.run(plugin, args, move |report| {
-                    let toast = match (report.success, report.message) {
-                        (true, Some(body)) => Toast { kind: Kind::Success, title: report.title, body },
-                        (false, body) => Toast {
-                            kind: Kind::Error,
-                            title: format!("{} failed", report.title),
-                            body: body.unwrap_or_default(),
-                        },
-                        // Nothing to say: the plugin did its job quietly.
-                        (true, None) => return,
-                    };
-                    toast::show(&app, toast);
-                });
-            }
-            None => log::warn!("unknown command: {trigger}"),
+    if id.starts_with(PLUGIN_ID_PREFIX) {
+        run_plugin(&app, &registry, &store, &id, &query, &expanded, false);
+        return;
+    }
+
+    if let Some(keyword) = id.strip_prefix(links::ID_PREFIX) {
+        let Some(template) = quicklinks.0.read().unwrap().get(keyword).cloned() else {
+            return log::warn!("unknown quicklink: {keyword}");
+        };
+        match open_url(&links::url(&template, &expanded)) {
+            Ok(()) => store.record(&id, &query),
+            Err(message) => toast::show(&app, Toast { kind: Kind::Error, title: "Could not open the link".into(), body: message }),
         }
         return;
     }
@@ -312,6 +324,139 @@ fn run_command(
             log::error!("{message}");
             toast::show(&app, Toast { kind: Kind::Error, title: "Could not start".into(), body: message });
         }
+    }
+}
+
+/// Run a plugin in the background and report what it did in a notification. Text the plugin
+/// asked to copy goes on the clipboard; with `copy_output`, so does its output.
+fn run_plugin(app: &AppHandle, registry: &Registry, store: &Store, id: &str, query: &str, expanded: &str, copy_output: bool) {
+    let Some(trigger) = id.strip_prefix(PLUGIN_ID_PREFIX) else { return };
+    let Some((plugin, args)) = registry.resolve(trigger, expanded) else {
+        return log::warn!("unknown command: {trigger}");
+    };
+    store.record(id, query);
+    let app = app.clone();
+    registry.run(plugin, args, move |report| {
+        let copy = report.copy.clone().or_else(|| report.message.clone().filter(|_| copy_output && report.success));
+        let copied = copy.is_some_and(|text| match app.clipboard().write_text(text) {
+            Ok(()) => true,
+            Err(err) => {
+                log::warn!("could not copy to the clipboard: {err}");
+                false
+            }
+        });
+        let title = if copied { format!("{} (copied)", report.title) } else { report.title.clone() };
+        let toast = match (report.success, report.message) {
+            (true, Some(body)) => Toast { kind: Kind::Success, title, body },
+            (true, None) if copied => Toast { kind: Kind::Success, title, body: "Copied to the clipboard".into() },
+            // Nothing to say: the plugin did its job quietly.
+            (true, None) => return,
+            (false, body) => Toast {
+                kind: Kind::Error,
+                title: format!("{} failed", report.title),
+                body: body.unwrap_or_default(),
+            },
+        };
+        toast::show(&app, toast);
+    });
+}
+
+fn copy_to_clipboard(app: &AppHandle, text: &str, title: &str) {
+    let toast = match app.clipboard().write_text(text.to_string()) {
+        Ok(()) => Toast { kind: Kind::Success, title: title.into(), body: text.to_string() },
+        Err(err) => Toast { kind: Kind::Error, title: "Could not copy".into(), body: err.to_string() },
+    };
+    toast::show(app, toast);
+}
+
+fn open_url(url: &str) -> Result<(), String> {
+    std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|err| format!("Could not open {url}: {err}"))
+}
+
+/// What else can be done with a result, for the menu that `Tab` opens. The first one is what
+/// `Enter` does.
+#[derive(serde::Serialize)]
+struct Action {
+    id: &'static str,
+    title: &'static str,
+}
+
+const fn action(id: &'static str, title: &'static str) -> Action {
+    Action { id, title }
+}
+
+#[tauri::command]
+fn get_actions(apps: State<'_, AppIndex>, id: String) -> Vec<Action> {
+    if id.starts_with(PLUGIN_ID_PREFIX) {
+        vec![action("run", "Run"), action("copy", "Run and copy the output"), action("reveal", "Show plugin file in Explorer")]
+    } else if id.starts_with("app:") || id.starts_with("exe:") {
+        let mut list = vec![action("run", "Open")];
+        if apps.file(&id).is_some() {
+            list.push(action("admin", "Run as administrator"));
+            list.push(action("reveal", "Show in Explorer"));
+        }
+        list
+    } else if id.starts_with(links::ID_PREFIX) {
+        vec![action("run", "Open in browser"), action("copy", "Copy link")]
+    } else if id.starts_with(answers::ID_PREFIX) {
+        vec![action("run", "Copy answer")]
+    } else {
+        vec![action("run", "Run")]
+    }
+}
+
+/// Do one of the actions from `get_actions` other than `run` (that is `run_command`).
+#[tauri::command]
+fn run_action(
+    app: AppHandle,
+    window: WebviewWindow,
+    registry: State<'_, Registry>,
+    apps: State<'_, AppIndex>,
+    store: State<'_, Store>,
+    aliases: State<'_, Aliases>,
+    quicklinks: State<'_, Quicklinks>,
+    id: String,
+    action: String,
+    query: String,
+) {
+    hide_launcher(&window);
+    let expanded = aliases.expand(&query);
+    let result = match (action.as_str(), id.split_once(':').map_or("", |(kind, _)| kind)) {
+        ("copy", "plugin") => {
+            run_plugin(&app, &registry, &store, &id, &query, &expanded, true);
+            Ok(())
+        }
+        ("copy", "link") => {
+            let keyword = id.strip_prefix(links::ID_PREFIX).unwrap_or_default();
+            match quicklinks.0.read().unwrap().get(keyword) {
+                Some(template) => {
+                    copy_to_clipboard(&app, &links::url(template, &expanded), "Link copied");
+                    Ok(())
+                }
+                None => Err(format!("There is no quicklink called {keyword}")),
+            }
+        }
+        ("reveal", "plugin") => {
+            let trigger = id.strip_prefix(PLUGIN_ID_PREFIX).unwrap_or_default();
+            match registry.resolve(trigger, "") {
+                Some((plugin, _)) => apps::reveal(&plugin.file),
+                None => Err(format!("There is no plugin called {trigger}")),
+            }
+        }
+        ("reveal", "app" | "exe") => match apps.file(&id) {
+            Some(file) => apps::reveal(&file),
+            None => Err("This app has no file to show".to_string()),
+        },
+        ("admin", "app" | "exe") => {
+            let (_, args) = query::split_query(1, &expanded);
+            let args = if id.starts_with("exe:") { args } else { Vec::new() };
+            apps.launch_as_admin(&id, &args).map(|()| store.record(&id, &query))
+        }
+        (other, _) => Err(format!("Unknown action {other} for {id}")),
+    };
+    if let Err(message) = result {
+        log::warn!("{message}");
+        toast::show(&app, Toast { kind: Kind::Error, title: "Could not do that".into(), body: message });
     }
 }
 
@@ -368,6 +513,9 @@ impl Aliases {
 
 /// Which apps and programs from config.json are left out of the results.
 struct Filters(RwLock<filter::FilterSet>);
+
+/// Quicklinks from config.json, keywords lowercased.
+struct Quicklinks(RwLock<BTreeMap<String, String>>);
 
 /// The shortcut that is currently registered, so it can be swapped when the config changes.
 struct ActiveHotkey(Mutex<Option<Shortcut>>);
@@ -436,6 +584,10 @@ fn apply_hotkey(app: &AppHandle, text: &str) -> bool {
 pub(crate) fn reload_config(app: &AppHandle, announce: bool) {
     let loaded = config::load(&config::config_path());
     let (aliases, alias_problems) = config::alias_map(&loaded.config);
+    let (quicklinks, link_problems) = links::check(&loaded.config.quicklinks);
+    if let Some(store) = app.try_state::<Quicklinks>() {
+        *store.0.write().unwrap() = quicklinks;
+    }
     let alias_count = aliases.len();
     if let Some(filters) = app.try_state::<Filters>() {
         *filters.0.write().unwrap() =
@@ -445,7 +597,7 @@ pub(crate) fn reload_config(app: &AppHandle, announce: bool) {
         *store.0.write().unwrap() = aliases;
     }
 
-    let warnings: Vec<String> = loaded.warning.into_iter().chain(alias_problems).collect();
+    let warnings: Vec<String> = loaded.warning.into_iter().chain(alias_problems).chain(link_problems).collect();
     let mut clean = warnings.is_empty();
     if !clean {
         for warning in &warnings {
@@ -506,6 +658,7 @@ pub fn run() {
             app.manage(Store::load(state::state_path()));
             app.manage(Aliases(RwLock::new(HashMap::new())));
             app.manage(Filters(RwLock::new(filter::FilterSet::default())));
+            app.manage(Quicklinks(RwLock::new(BTreeMap::new())));
             app.manage(ToastState::new());
             app.manage(ActiveHotkey(Mutex::new(None)));
 
@@ -522,6 +675,8 @@ pub fn run() {
             search,
             get_status,
             run_command,
+            get_actions,
+            run_action,
             get_history,
             recheck_plugins,
             open_node_download,

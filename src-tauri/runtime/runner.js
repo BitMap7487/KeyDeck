@@ -5,7 +5,7 @@
 //   node runner.js run <file> [args...]   execute one plugin
 //
 // The result is printed as one line prefixed with SENTINEL, so anything a plugin logs
-// can never be mistaken for it.
+// can never be mistaken for it. The SDK (keydeck.js) shares the run state through RUN.
 
 const fs = require('node:fs')
 const path = require('node:path')
@@ -14,6 +14,8 @@ const { pathToFileURL } = require('node:url')
 const SENTINEL = '@@KEYDECK@@'
 const EXTENSIONS = new Set(['.js', '.cjs', '.mjs'])
 const INDEX_FILES = ['index.js', 'index.mjs', 'index.cjs']
+const RUN = Symbol.for('keydeck.run')
+const TYPES = new Set(['string', 'number'])
 
 function emit(payload) {
   process.stdout.write('\n' + SENTINEL + JSON.stringify(payload) + '\n')
@@ -29,12 +31,62 @@ async function load(file) {
   return mod.default && typeof mod.default === 'object' ? mod.default : mod
 }
 
+// `args: ['text', { name: 'count', type: 'number', optional: true }, { name: 'words', rest: true }]`
+function params(def) {
+  if (def.args === undefined) return []
+  if (!Array.isArray(def.args)) throw new Error('"args" must be a list')
+  return def.args.map((arg, i) => {
+    const spec = typeof arg === 'string' ? { name: arg } : arg
+    if (!spec || typeof spec.name !== 'string' || !spec.name.trim()) {
+      throw new Error(`argument ${i + 1} needs a "name"`)
+    }
+    const type = spec.type === undefined ? 'string' : spec.type
+    if (!TYPES.has(type)) throw new Error(`argument "${spec.name}" has unknown type "${type}"`)
+    if (spec.rest && i !== def.args.length - 1) {
+      throw new Error(`only the last argument can be "rest", not "${spec.name}"`)
+    }
+    return { name: spec.name.trim(), type, optional: Boolean(spec.optional), rest: Boolean(spec.rest) }
+  })
+}
+
+function usage(param) {
+  const name = param.rest ? `${param.name}...` : param.name
+  return param.optional ? `[${name}]` : `<${name}>`
+}
+
 function validate(def) {
   if (!def || typeof def.trigger !== 'string' || !def.trigger.trim()) {
     return 'missing a string "trigger"'
   }
   if (typeof def.execute !== 'function') return 'missing an "execute" function'
+  try {
+    params(def)
+  } catch (err) {
+    return err.message
+  }
   return null
+}
+
+// The typed arguments by name, with numbers converted. Throws a usage message if they do not fit.
+function named(def, args) {
+  const list = params(def)
+  const input = {}
+  const usageLine = () => `Usage: ${[def.trigger.trim(), ...list.map(usage)].join(' ')}`
+  const convert = (param, value) => {
+    if (param.type !== 'number') return value
+    const number = Number(value)
+    if (value.trim() === '' || !Number.isFinite(number)) {
+      throw new Error(`"${value}" is not a number (${param.name}). ${usageLine()}`)
+    }
+    return number
+  }
+  list.forEach((param, i) => {
+    const values = param.rest ? args.slice(i) : args.slice(i, i + 1)
+    if (values.length === 0 && !param.optional) throw new Error(`Missing ${usage(param)}. ${usageLine()}`)
+    const converted = values.map((value) => convert(param, value))
+    input[param.name] = param.rest ? converted : converted[0]
+  })
+  return input
 }
 
 // A plugin is a .js/.cjs/.mjs file, or a folder containing an index file.
@@ -77,6 +129,7 @@ async function list(dir) {
         trigger: def.trigger.trim(),
         title: String(def.title || def.trigger),
         description: String(def.description || ''),
+        usage: params(def).map(usage),
       })
     } catch (err) {
       errors.push({ file, error: describeError(err) })
@@ -90,18 +143,29 @@ async function run(file, args) {
     const def = await load(file)
     const problem = validate(def)
     if (problem) throw new Error(problem)
-    const returned = await def.execute(args)
+    let input
+    try {
+      input = named(def, args)
+    } catch (err) {
+      emit({ success: false, output: null, error: err.message, copy: null })
+      process.exitCode = 1
+      return
+    }
+    const state = (globalThis[RUN] = globalThis[RUN] || { copy: null })
+    const returned = await def.execute(args, input)
     const result =
       returned && typeof returned === 'object' ? returned : { success: true, output: returned }
     const success = result.success !== false
+    const copy = result.copy !== undefined && result.copy !== null ? result.copy : state.copy
     emit({
       success,
       output: result.output === undefined ? null : result.output,
       error: result.error === undefined || result.error === null ? null : String(result.error),
+      copy: success && copy !== null && copy !== undefined ? String(copy) : null,
     })
     process.exitCode = success ? 0 : 1
   } catch (err) {
-    emit({ success: false, output: null, error: (err && err.stack) || String(err) })
+    emit({ success: false, output: null, error: (err && err.stack) || String(err), copy: null })
     process.exitCode = 1
   }
 }

@@ -83,6 +83,7 @@ mod tests {
             command_words: 0,
             bias: 0,
             strict: false,
+            params: Vec::new(),
         }
     }
 

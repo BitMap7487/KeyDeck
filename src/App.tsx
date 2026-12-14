@@ -4,7 +4,7 @@ import { LogicalSize } from '@tauri-apps/api/dpi'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Hint } from './Key'
 import { ResultList } from './ResultList'
-import { optionId, type Hit, type Status } from './search'
+import { optionId, type Action, type Hit, type Status } from './search'
 
 /** Window width. Keep in sync with tauri.conf.json and WIDTH in lib.rs. */
 const WINDOW_WIDTH = 560
@@ -31,6 +31,8 @@ export default function App() {
   const [history, setHistory] = useState<{ queries: string[]; index: number } | null>(null)
   // Bumped when the plugins folder changed, to re-run the current search.
   const [pluginsVersion, setPluginsVersion] = useState(0)
+  // The action menu that `Tab` opens for the selected result.
+  const [menu, setMenu] = useState<{ hit: Hit; actions: Action[]; selected: number } | null>(null)
 
   // A lone ">" (command mode marker) is not a search.
   const active = query.replace(/^\s*>/, '').trim().length > 0
@@ -38,6 +40,13 @@ export default function App() {
   const hits = result.hits
   const showEmpty = active && result.query === query && hits.length === 0
   const hasList = hits.length > 0
+  // The arguments still to type for the selected command, shown after the text.
+  const current = active && result.query === query ? hits[selected] : undefined
+  const pending = current ? current.params.slice(current.given) : []
+  // The menu is shown with the same rows as the results.
+  const menuRows: Hit[] = menu
+    ? menu.actions.map((a) => ({ ...menu.hit, id: a.id, title: a.title, description: '', label: '', params: [] }))
+    : []
 
   // Fuzzy search runs in Rust. Stale responses are dropped; the previous list stays visible
   // until the new one arrives, so the list doesn't flicker while typing.
@@ -71,6 +80,7 @@ export default function App() {
     }
 
     const onHidden = () => {
+      setMenu(null)
       setHistory(null)
       setQuery('')
       setResult({ query: '', hits: [] })
@@ -151,6 +161,19 @@ export default function App() {
     if (hit) void invoke('run_command', { id: hit.id, query })
   }
 
+  const openMenu = (hit: Hit | undefined) => {
+    if (!hit) return
+    invoke<Action[]>('get_actions', { id: hit.id })
+      .then((actions) => setMenu({ hit, actions, selected: 0 }))
+      .catch(console.error)
+  }
+
+  const runAction = (hit: Hit, action: Action | undefined) => {
+    if (!action) return
+    if (action.id === 'run') run(hit)
+    else void invoke('run_action', { id: hit.id, action: action.id, query })
+  }
+
   const walkHistory = (queries: string[], index: number) => {
     setHistory({ queries, index })
     setQuery(queries[index])
@@ -158,6 +181,34 @@ export default function App() {
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return
+    if (menu) {
+      const count = menu.actions.length
+      switch (e.key) {
+        case 'Escape':
+        case 'Tab':
+          e.preventDefault()
+          setMenu(null)
+          break
+        case 'ArrowDown':
+          e.preventDefault()
+          setMenu({ ...menu, selected: (menu.selected + 1) % count })
+          break
+        case 'ArrowUp':
+          e.preventDefault()
+          setMenu({ ...menu, selected: (menu.selected - 1 + count) % count })
+          break
+        case 'Enter':
+          e.preventDefault()
+          runAction(menu.hit, menu.actions[menu.selected])
+          break
+      }
+      return
+    }
+    if (e.key === 'Tab' || (e.key === 'k' && e.ctrlKey)) {
+      e.preventDefault()
+      openMenu(hits[selected])
+      return
+    }
     switch (e.key) {
       case 'Escape':
         e.preventDefault()
@@ -205,7 +256,7 @@ export default function App() {
         className="animate-pop w-full rounded-2xl border border-case-edge bg-linear-to-b from-case-hi to-case-lo p-2 shadow-[0_0_0_1px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.1),0_8px_20px_-6px_rgba(0,0,0,0.6)]"
       >
         {/* Well */}
-        <div className="flex items-center gap-2.5 rounded-xl border border-black/60 bg-well py-1.5 pr-3 pl-1.5 shadow-[inset_0_2px_6px_rgba(0,0,0,0.65),0_1px_0_rgba(255,255,255,0.07)] transition-colors duration-200 focus-within:border-accent">
+        <div className="relative flex items-center gap-2.5 rounded-xl border border-black/60 bg-well py-1.5 pr-3 pl-1.5 shadow-[inset_0_2px_6px_rgba(0,0,0,0.65),0_1px_0_rgba(255,255,255,0.07)] transition-colors duration-200 focus-within:border-accent">
           <span
             aria-hidden="true"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border-b-[3px] border-accent-edge bg-accent font-mono text-base font-bold text-accent-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]"
@@ -217,30 +268,60 @@ export default function App() {
             autoFocus
             type="text"
             role="combobox"
-            aria-expanded={hasList}
+            aria-expanded={hasList || menu !== null}
             aria-controls={listId}
-            aria-activedescendant={hasList ? optionId(listId, selected) : undefined}
+            aria-activedescendant={
+              menu ? optionId(listId, menu.selected) : hasList ? optionId(listId, selected) : undefined
+            }
             aria-label="Search commands"
             spellCheck={false}
             autoComplete="off"
             placeholder="Type a command or search"
             value={query}
             onChange={(e) => {
+              setMenu(null)
               setHistory(null)
               setQuery(e.target.value)
             }}
             onKeyDown={onKeyDown}
             className="h-8 w-full bg-transparent font-mono text-base text-ink caret-accent outline-none placeholder:text-muted/60"
           />
+          {pending.length > 0 && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-3 left-12 flex items-center overflow-hidden font-mono text-base whitespace-pre"
+            >
+              <span className="invisible">{query}</span>
+              <span className="text-muted/60">
+                {(query.endsWith(' ') ? '' : ' ') + pending.join(' ')}
+              </span>
+            </div>
+          )}
         </div>
 
+        {/* Action menu (Tab) */}
+        {menu && (
+          <>
+            <p className="mt-2 truncate px-3 text-[11px] font-semibold tracking-[0.14em] text-muted uppercase">
+              Actions · {menu.hit.title}
+            </p>
+            <ResultList
+              id={listId}
+              hits={menuRows}
+              selected={menu.selected}
+              onSelect={(i) => setMenu({ ...menu, selected: i })}
+              onRun={(row) => runAction(menu.hit, menu.actions.find((a) => a.id === row.id))}
+            />
+          </>
+        )}
+
         {/* Results */}
-        {hasList && !active && result.query === query && (
+        {!menu && hasList && !active && result.query === query && (
           <p className="mt-2 px-3 text-[11px] font-semibold tracking-[0.14em] text-muted uppercase">
             Frequently used
           </p>
         )}
-        {hasList && (
+        {!menu && hasList && (
           <ResultList
             id={listId}
             hits={hits}
@@ -316,6 +397,7 @@ export default function App() {
           <span className="flex items-center gap-4">
             <Hint keys={['↑', '↓']} label="navigate" />
             <Hint keys={['↵']} label="run" />
+            <Hint keys={['Tab']} label={menu ? 'back' : 'actions'} />
             <Hint keys={['Esc']} label="close" />
           </span>
         </div>

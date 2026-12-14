@@ -1,9 +1,10 @@
 //! Plugin discovery, fuzzy search and background execution.
 //!
 //! A plugin is a Node.js module in the plugins folder that exports `trigger`, `title`,
-//! `description` and an async `execute(args)`. Nothing is registered by hand: a bundled runner
-//! script (`runner.js`) loads every module once to read its metadata, and once per run to
-//! execute it.
+//! `description`, optionally `args`, and an async `execute(args, input)`. Nothing is registered
+//! by hand: a bundled runner script (`runner.js`) loads every module once to read its metadata,
+//! and once per run to execute it. Plugins can `require('keydeck')`, a small SDK (`keydeck.js`)
+//! that is written next to the runner.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -22,6 +23,7 @@ use crate::catalog::{Candidate, Kind};
 use crate::query::split_query;
 
 const RUNNER_JS: &str = include_str!("../runtime/runner.js");
+const SDK_JS: &str = include_str!("../runtime/keydeck.js");
 
 /// Plugins written to the plugins folder the first time it is created.
 const DEFAULT_PLUGINS: &[(&str, &str)] = &[
@@ -46,6 +48,8 @@ pub struct Plugin {
     pub trigger: String,
     pub title: String,
     pub description: String,
+    /// The declared arguments as shown to the user, e.g. `["<text>", "[count]"]`.
+    pub usage: Vec<String>,
     pub file: PathBuf,
 }
 
@@ -86,6 +90,7 @@ impl Plugin {
             command_words: self.command_words(),
             bias: PLUGIN_BIAS,
             strict: false,
+            params: self.usage.clone(),
         }
     }
 }
@@ -110,19 +115,28 @@ fn runner_path(plugins_dir: &Path) -> PathBuf {
     plugins_dir.parent().unwrap_or(plugins_dir).join("runner.js")
 }
 
-/// Write the runner next to the plugins folder, and seed the folder with the starter plugins
-/// the first time it is created. An existing folder is never touched. Returns whether the folder
-/// was created now.
-fn ensure_runtime(plugins_dir: &Path) -> bool {
-    let runner = runner_path(plugins_dir);
-    if let Some(parent) = runner.parent() {
+/// `node_modules\keydeck` next to the runner, so `require('keydeck')` in a plugin finds it.
+fn sdk_path(plugins_dir: &Path) -> PathBuf {
+    plugins_dir.parent().unwrap_or(plugins_dir).join("node_modules").join("keydeck").join("index.js")
+}
+
+fn write_if_changed(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if std::fs::read_to_string(&runner).ok().as_deref() != Some(RUNNER_JS) {
-        if let Err(err) = std::fs::write(&runner, RUNNER_JS) {
-            error!("could not write {}: {err}", runner.display());
+    if std::fs::read_to_string(path).ok().as_deref() != Some(content) {
+        if let Err(err) = std::fs::write(path, content) {
+            error!("could not write {}: {err}", path.display());
         }
     }
+}
+
+/// Write the runner and the SDK next to the plugins folder, and seed the folder with the starter
+/// plugins the first time it is created. An existing folder is never touched. Returns whether the
+/// folder was created now.
+fn ensure_runtime(plugins_dir: &Path) -> bool {
+    write_if_changed(&runner_path(plugins_dir), RUNNER_JS);
+    write_if_changed(&sdk_path(plugins_dir), SDK_JS);
 
     if !plugins_dir.exists() {
         if let Err(err) = std::fs::create_dir_all(plugins_dir) {
@@ -223,6 +237,8 @@ struct ListedPlugin {
     title: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    usage: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -262,6 +278,7 @@ fn load_plugins(plugins_dir: &Path) -> (Vec<Plugin>, Vec<String>) {
             trigger: listed.trigger,
             title: listed.title,
             description: listed.description,
+            usage: listed.usage,
             file: PathBuf::from(listed.file),
         });
     }
@@ -278,6 +295,9 @@ struct RunResult {
     output: Option<serde_json::Value>,
     #[serde(default)]
     error: Option<String>,
+    /// Text the plugin asked to put on the clipboard (`keydeck.clipboard.write`).
+    #[serde(default)]
+    copy: Option<String>,
 }
 
 fn display_value(value: &serde_json::Value) -> String {
@@ -294,6 +314,8 @@ pub struct RunReport {
     pub success: bool,
     /// The plugin's output on success, or the reason it failed. `None` when there is nothing to say.
     pub message: Option<String>,
+    /// Text to put on the clipboard, only ever set on success.
+    pub copy: Option<String>,
 }
 
 /// Log everything a run produced and boil it down to a `RunReport`.
@@ -303,6 +325,7 @@ fn finish_run(plugin: &Plugin, result: io::Result<Output>) -> RunReport {
         title: plugin.title.clone(),
         success,
         message,
+        copy: None,
     };
 
     let output = match result {
@@ -334,7 +357,7 @@ fn finish_run(plugin: &Plugin, result: io::Result<Output>) -> RunReport {
                 Some(m) => info!("[{trigger}] succeeded: {m}"),
                 None => info!("[{trigger}] succeeded"),
             }
-            report(true, message)
+            RunReport { copy: r.copy, ..report(true, message) }
         }
         Some(r) => {
             let reason = r
@@ -481,6 +504,7 @@ mod tests {
             trigger: trigger.into(),
             title: title.into(),
             description: String::new(),
+            usage: Vec::new(),
             file: PathBuf::from("x.js"),
         }
     }
@@ -546,6 +570,7 @@ mod tests {
         assert!(status.problems.is_empty(), "problems: {:?}", status.problems);
         assert_eq!(status.plugin_count, DEFAULT_PLUGINS.len());
         assert!(runner_path(&dir).exists());
+        assert!(sdk_path(&dir).exists());
 
         let hits = registry.search("dckr rstrt");
         assert_eq!(triggers(&hits).first(), Some(&"docker restart"));
@@ -717,6 +742,57 @@ mod tests {
         let nope = run("nope");
         assert!(!nope.success);
         assert_eq!(nope.message.as_deref(), Some("not today"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn plugins_use_the_sdk_and_declare_their_arguments() {
+        let dir = temp_plugins_dir("sdk");
+        let registry = Registry::new(dir.clone());
+        registry.init();
+        std::fs::write(
+            dir.join("b64.js"),
+            "const keydeck = require('keydeck');\n\
+             module.exports = { trigger: 'b64', title: 'Base64', args: ['text', { name: 'times', type: 'number', optional: true }],\n\
+               execute: async (args, { text, times }) => {\n\
+                 keydeck.clipboard.write(Buffer.from(text.repeat(times || 1)).toString('base64'));\n\
+                 return keydeck.ok('copied');\n\
+               } };",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("esm.mjs"),
+            "import { ok } from 'keydeck';\nexport const trigger = 'esm';\nexport const execute = async () => ok('fine');",
+        )
+        .unwrap();
+        registry.reload();
+        assert!(registry.status().problems.is_empty(), "{:?}", registry.status().problems);
+
+        let (plugin, _) = registry.resolve("b64", "b64").unwrap();
+        assert_eq!(plugin.usage, ["<text>", "[times]"]);
+        let hit = &registry.search("b64 hi")[0];
+        assert_eq!((hit.params.len(), hit.given), (2, 1));
+
+        let run = |query: &str| {
+            let trigger = query.split_whitespace().next().unwrap();
+            let (plugin, args) = registry.resolve(trigger, query).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            registry.run(plugin, args, move |report| tx.send(report).unwrap()).join().unwrap();
+            rx.recv().unwrap()
+        };
+        let copied = run("b64 hi 2");
+        assert!(copied.success, "{:?}", copied.message);
+        assert_eq!(copied.copy.as_deref(), Some("aGloaQ=="));
+
+        let missing = run("b64");
+        assert!(!missing.success);
+        assert_eq!(missing.copy, None);
+        assert!(missing.message.unwrap().contains("Usage: b64 <text> [times]"));
+
+        let not_a_number = run("b64 hi lots");
+        assert!(not_a_number.message.unwrap().contains("not a number"));
+
+        assert_eq!(run("esm").message.as_deref(), Some("fine"));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

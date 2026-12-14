@@ -66,6 +66,7 @@ pub fn candidates(query: &str, aliases: &HashMap<String, String>) -> Vec<Candida
                 command_words: usize::from(matches!(*name, "alias" | "unalias")),
                 bias: BIAS,
                 strict: true,
+                params: Vec::new(),
             }
         })
         .collect()
@@ -112,6 +113,8 @@ pub fn alias_hits(query: &str, aliases: &HashMap<String, String>) -> Option<Vec<
             title: title.to_string(),
             description: description.to_string(),
             label: "alias".to_string(),
+            params: Vec::new(),
+            given: 0,
         }]);
     }
     Some(
@@ -122,6 +125,8 @@ pub fn alias_hits(query: &str, aliases: &HashMap<String, String>) -> Option<Vec<
                 title: format!("{name} \u{2192} {command}"),
                 description: "Alias. Press Enter to run it".to_string(),
                 label: "alias".to_string(),
+                params: Vec::new(),
+                given: 0,
             })
             .collect(),
     )
@@ -378,6 +383,7 @@ mod tests {
             command_words: 0,
             bias: 0,
             strict: false,
+            params: Vec::new(),
         };
         let all = [
             item("plugin:echo", Kind::Plugin, "Echo Command", "echo"),

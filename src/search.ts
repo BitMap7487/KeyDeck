@@ -2,11 +2,21 @@
 export type Hit = {
   /** Stable identity, e.g. `plugin:echo` or `app:visual studio code`. */
   id: string
-  kind: 'plugin' | 'app' | 'exe' | 'builtin' | 'history' | 'alias'
+  kind: 'plugin' | 'app' | 'exe' | 'builtin' | 'history' | 'alias' | 'answer' | 'link'
   title: string
   description: string
   /** A plugin's trigger; empty for apps and programs. */
   label: string
+  /** Declared arguments, e.g. `<text>` and `[count]`. */
+  params: string[]
+  /** How many arguments are already typed. */
+  given: number
+}
+
+/** Something else to do with a result, from the Rust `get_actions` command. */
+export type Action = {
+  id: string
+  title: string
 }
 
 /** Plugin loading state from the Rust `get_status` command. */
