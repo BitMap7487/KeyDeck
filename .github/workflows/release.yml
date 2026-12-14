@@ -2,12 +2,11 @@ name: Release
 
 # Push a tag such as v0.2.0 that matches the version in tauri.conf.json. The installer, a portable
 # exe and latest.json (what installed copies check for updates) are published as a release.
-# Run it by hand (workflow_dispatch) or from a branch for a test: everything is built, signed and checked, and the
+# Run it by hand (workflow_dispatch) for a test: everything is built, signed and checked, and the
 # files are kept as a workflow artifact instead of being published.
 on:
   push:
     tags: ['v*']
-    branches: [release-updater]
   workflow_dispatch:
 
 permissions:
