@@ -13,6 +13,7 @@ export default function Panel() {
   const { settings, save, setLaunchAtLogin } = useSettings()
   const cardRef = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string | null>(null)
+  const ready = settings !== null
 
   useEffect(() => {
     const card = cardRef.current
@@ -20,7 +21,7 @@ export default function Panel() {
     const fit = new ResizeObserver(() => invoke('resize_panel', { height: card.offsetHeight + CHROME }))
     fit.observe(card)
     return () => fit.disconnect()
-  }, [settings === null])
+  }, [ready])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

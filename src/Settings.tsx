@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { KeyButton, Keycaps, Row, Toggle } from './controls'
-import { hotkeyFrom, useSettings, type Config } from './useSettings'
+import { hotkeyFrom, useSettings, type Config, type Settings as Loaded } from './useSettings'
 
 const TABS = [
   ['general', 'General'],
@@ -20,22 +20,8 @@ const mapOf = (pairs: Pair[]) =>
 
 export default function Settings() {
   const { settings, revision, save, setLaunchAtLogin } = useSettings()
-  const [tab, setTab] = useState('general')
-  const [error, setError] = useState<string | null>(null)
-  const [capturing, setCapturing] = useState(false)
-  // The lists are edited as rows, so a half-typed row is kept until it is complete.
-  const [aliases, setAliases] = useState<Pair[]>([])
-  const [links, setLinks] = useState<Pair[]>([])
-  const [hidden, setHidden] = useState<string[]>([])
-  const commit = (next: Config) => save(next).then(setError)
-
-  useEffect(() => {
-    if (!settings) return
-    setAliases(pairsOf(settings.config.aliases))
-    setLinks(pairsOf(settings.config.quicklinks))
-    setHidden(settings.config.hide)
-    if (revision === 1) setTab(settings.tab)
-  }, [revision])
+  // The tab you picked; until then the one the window was opened on.
+  const [tab, setTab] = useState<string | null>(null)
 
   useEffect(() => {
     const off = listen<string>('keydeck://settings-tab', (e) => setTab(e.payload))
@@ -44,8 +30,43 @@ export default function Settings() {
     }
   }, [])
 
+  if (!settings) return <div className="h-full bg-case-lo" />
+  // A new key on every load starts the editor over with the saved lists.
+  return (
+    <Editor
+      key={revision}
+      settings={settings}
+      save={save}
+      setLaunchAtLogin={setLaunchAtLogin}
+      tab={tab ?? settings.tab}
+      setTab={setTab}
+    />
+  )
+}
+
+function Editor({
+  settings,
+  save,
+  setLaunchAtLogin,
+  tab,
+  setTab,
+}: {
+  settings: Loaded
+  save: (config: Config) => Promise<string | null>
+  setLaunchAtLogin: (enabled: boolean) => Promise<void>
+  tab: string
+  setTab: (tab: string) => void
+}) {
+  const [error, setError] = useState<string | null>(null)
+  const [capturing, setCapturing] = useState(false)
+  // The lists are edited as rows, so a half-typed row is kept until it is complete.
+  const [aliases, setAliases] = useState<Pair[]>(() => pairsOf(settings.config.aliases))
+  const [links, setLinks] = useState<Pair[]>(() => pairsOf(settings.config.quicklinks))
+  const [hidden, setHidden] = useState<string[]>(settings.config.hide)
+  const commit = (next: Config) => save(next).then(setError)
+
   useEffect(() => {
-    if (!capturing || !settings) return
+    if (!capturing) return
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault()
       if (e.key === 'Escape') return setCapturing(false)
@@ -59,7 +80,6 @@ export default function Settings() {
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  if (!settings) return <div className="h-full bg-case-lo" />
   const config = settings.config
 
   return (
