@@ -2,9 +2,12 @@ name: Release
 
 # Push a tag such as v0.2.0 that matches the version in tauri.conf.json. The installer, a portable
 # exe and latest.json (what installed copies check for updates) are published as a release.
+# Run it by hand (workflow_dispatch) for a test: everything is built, signed and checked, and the
+# files are kept as a workflow artifact instead of being published.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -18,7 +21,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match version $version in tauri.conf.json" }
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and "v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match version $version in tauri.conf.json" }
           if ((Get-Content src-tauri/tauri.conf.json -Raw) -match 'REPLACE_WITH_THE_PUBLIC_KEY') { throw "Put the public update key in tauri.conf.json first" }
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw "The TAURI_SIGNING_PRIVATE_KEY secret is missing" }
           "VERSION=$version" >> $env:GITHUB_ENV
@@ -53,10 +56,27 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - name: Publish the release
+      - name: Check the update signature
+        shell: python
+        run: |
+          import base64, hashlib, json, os, subprocess, sys
+          subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet', 'cryptography'], check=True)
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+          conf = json.load(open('src-tauri/tauri.conf.json', encoding='utf-8'))
+          pub = base64.b64decode(base64.b64decode(conf['plugins']['updater']['pubkey']).decode().splitlines()[1])
+          setup = f"src-tauri/target/release/bundle/nsis/KeyDeck_{os.environ['VERSION']}_x64-setup.exe"
+          lines = base64.b64decode(open(setup + '.sig').read().strip()).decode().splitlines()
+          sig = base64.b64decode(lines[1])
+          if sig[2:10] != pub[2:10]:
+              sys.exit('The installer is signed with another key than the one in tauri.conf.json')
+          data = open(setup, 'rb').read()
+          key = Ed25519PublicKey.from_public_bytes(pub[10:42])
+          key.verify(sig[10:74], hashlib.blake2b(data).digest() if sig[:2] == b'ED' else data)
+          trusted = lines[2].split('trusted comment: ', 1)[1].encode()
+          key.verify(base64.b64decode(lines[3]), sig[10:74] + trusted)
+          print('Signature OK with key', pub[2:10][::-1].hex().upper())
+      - name: Prepare the release files
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "v$env:VERSION"
           $setup = "src-tauri/target/release/bundle/nsis/KeyDeck_$($env:VERSION)_x64-setup.exe"
@@ -74,5 +94,25 @@ jobs:
             }
           }
           $latest | ConvertTo-Json -Depth 4 | Set-Content latest.json -Encoding utf8NoBOM
+          "SETUP=$setup" >> $env:GITHUB_ENV
+          "PORTABLE=$portable" >> $env:GITHUB_ENV
+      - name: Keep the files of a test run
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: KeyDeck-release-test
+          path: |
+            ${{ env.SETUP }}
+            ${{ env.SETUP }}.sig
+            ${{ env.PORTABLE }}
+            latest.json
+          if-no-files-found: error
+      - name: Publish the release
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v$env:VERSION"
           $notes = "The installer includes Node.js $env:NODE_RELEASE. The portable exe needs Node.js installed for plugins. Neither is code-signed, so Windows SmartScreen asks before the first start."
-          gh release create $tag $setup $portable latest.json --title "KeyDeck $tag" --notes $notes --generate-notes
+          gh release create $tag $env:SETUP $env:PORTABLE latest.json --title "KeyDeck $tag" --notes $notes --generate-notes
