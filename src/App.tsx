@@ -8,6 +8,8 @@ import { optionId, type Action, type Approval, type Hit, type Status } from './s
 
 /** Window width. Keep in sync with tauri.conf.json and WIDTH in lib.rs. */
 const WINDOW_WIDTH = 560
+/** How long Enter is ignored after the permission question appears. */
+const APPROVAL_DELAY_MS = 800
 /** Transparent breathing room around the card (p-4 on each side). */
 const WINDOW_CHROME = 32
 
@@ -34,7 +36,7 @@ export default function App() {
   // The action menu that `Tab` opens for the selected result.
   const [menu, setMenu] = useState<{ hit: Hit; actions: Action[]; selected: number } | null>(null)
   // A plugin that asks for permissions before its first run, and how to run it once allowed.
-  const [approval, setApproval] = useState<{ request: Approval; retry: () => void } | null>(null)
+  const [approval, setApproval] = useState<{ request: Approval; retry: () => void; shownAt: number } | null>(null)
 
   // A lone ">" (command mode marker) is not a search.
   const active = query.replace(/^\s*>/, '').trim().length > 0
@@ -164,7 +166,7 @@ export default function App() {
   const ask = (call: () => Promise<Approval | null>) => {
     call()
       .then((request) => {
-        if (request) setApproval({ request, retry: () => ask(call) })
+        if (request) setApproval({ request, retry: () => ask(call), shownAt: Date.now() })
       })
       .catch(console.error)
   }
@@ -204,6 +206,8 @@ export default function App() {
     if (approval) {
       if (e.key === 'Enter') {
         e.preventDefault()
+        // The Enter that ran the plugin, held or pressed twice, must not also allow it.
+        if (e.repeat || Date.now() - approval.shownAt < APPROVAL_DELAY_MS) return
         allow()
       } else if (e.key === 'Escape') {
         e.preventDefault()

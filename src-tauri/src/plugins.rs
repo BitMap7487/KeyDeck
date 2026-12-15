@@ -213,26 +213,53 @@ fn fingerprint(dir: &Path) -> u64 {
 
 const NODE_EXE: &str = if cfg!(windows) { "node.exe" } else { "node" };
 
-/// The Node.js that runs plugins: the one installed on this PC if it is on `PATH`, otherwise the
-/// one the installer puts next to KeyDeck.exe (`node\node.exe`).
-fn node_program() -> PathBuf {
+/// A Node.js that could run plugins, and what `PROBE` said about it (`None`: it did not answer).
+#[derive(Debug, Clone, PartialEq)]
+struct NodeChoice {
+    program: PathBuf,
+    probed: Option<(String, NodeSupport)>,
+}
+
+impl NodeChoice {
+    /// How much of the plugins' permissions it can enforce: 0 when it does not run, 1 for none,
+    /// 2 for all but network, 3 for all.
+    fn strength(&self) -> u8 {
+        self.probed.as_ref().map_or(0, |(_, s)| 1 + u8::from(s.permission) + u8::from(s.network))
+    }
+}
+
+/// The Node.js that runs plugins: the one installed on this PC (on `PATH`), unless the one the
+/// installer puts next to KeyDeck.exe (`node\node.exe`) can hold plugins to more of their
+/// permissions. The bundled one is only asked when the installed one falls short.
+fn choose_node() -> NodeChoice {
     let path_dirs: Vec<PathBuf> =
         std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("node").join(NODE_EXE)));
-    pick_node(&path_dirs, bundled)
-}
-
-/// Plain `node` when it is on `PATH` or when there is nothing else, so a missing Node.js still
-/// fails to start and the launcher explains how to get it.
-fn pick_node(path_dirs: &[PathBuf], bundled: Option<PathBuf>) -> PathBuf {
-    if path_dirs.iter().any(|dir| dir.join(NODE_EXE).is_file()) {
-        return PathBuf::from("node");
+    let ask = |program: PathBuf| NodeChoice { probed: probe_node(&program), program };
+    let installed = path_dirs.iter().any(|dir| dir.join(NODE_EXE).is_file()).then(|| ask(PathBuf::from("node")));
+    if installed.as_ref().is_some_and(|node| node.strength() == 3) {
+        return pick_node(installed, None);
     }
-    bundled.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from("node"))
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("node").join(NODE_EXE)))
+        .filter(|path| path.is_file())
+        .map(ask);
+    pick_node(installed, bundled)
 }
 
-fn hidden_node() -> Command {
-    let mut cmd = Command::new(node_program());
+/// The installed Node.js unless the bundled one is stronger. With neither, plain `node`, so
+/// starting it fails and the launcher explains how to get Node.js.
+fn pick_node(installed: Option<NodeChoice>, bundled: Option<NodeChoice>) -> NodeChoice {
+    match (installed, bundled) {
+        (Some(installed), Some(bundled)) if bundled.strength() > installed.strength() => bundled,
+        (Some(installed), _) => installed,
+        (None, Some(bundled)) => bundled,
+        (None, None) => NodeChoice { program: PathBuf::from("node"), probed: None },
+    }
+}
+
+fn hidden_node(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
     cmd.stdin(Stdio::null());
     #[cfg(windows)]
     {
@@ -244,16 +271,16 @@ fn hidden_node() -> Command {
 }
 
 /// The runner, started with `flags` (the permissions) in front of it.
-fn node_command(plugins_dir: &Path, flags: &[std::ffi::OsString]) -> Command {
-    let mut cmd = hidden_node();
+fn node_command(program: &Path, plugins_dir: &Path, flags: &[std::ffi::OsString]) -> Command {
+    let mut cmd = hidden_node(program);
     cmd.args(flags).arg(runner_path(plugins_dir)).env("KEYDECK_PLUGINS_DIR", plugins_dir);
     cmd
 }
 
 /// Ask Node.js which version it is and what it can enforce. A Node.js that cannot even answer
 /// is treated as one that enforces nothing; starting the runner then says what is wrong.
-fn probe_node() -> Option<(String, NodeSupport)> {
-    let output = hidden_node().arg("-p").arg(permissions::PROBE).output().ok()?;
+fn probe_node(program: &Path) -> Option<(String, NodeSupport)> {
+    let output = hidden_node(program).arg("-p").arg(permissions::PROBE).output().ok()?;
     permissions::parse_probe(&String::from_utf8_lossy(&output.stdout))
 }
 
@@ -304,9 +331,9 @@ struct ListError {
     error: String,
 }
 
-fn load_plugins(plugins_dir: &Path, support: NodeSupport) -> (Vec<Plugin>, Vec<String>) {
+fn load_plugins(node: &Path, plugins_dir: &Path, support: NodeSupport) -> (Vec<Plugin>, Vec<String>) {
     let flags = permissions::list_flags(support, keydeck_dir(plugins_dir));
-    let output = match node_command(plugins_dir, &flags).arg("list").arg(plugins_dir).output() {
+    let output = match node_command(node, plugins_dir, &flags).arg("list").arg(plugins_dir).output() {
         Ok(output) => output,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return (Vec::new(), vec![NODE_MISSING.to_string()]);
@@ -451,7 +478,8 @@ struct Inner {
     plugins: Vec<Plugin>,
     problems: Vec<String>,
     fingerprint: Option<u64>,
-    /// What the Node.js that runs the plugins can enforce.
+    /// The Node.js that runs the plugins, and what it can enforce.
+    node: PathBuf,
     support: NodeSupport,
 }
 
@@ -486,20 +514,20 @@ impl Registry {
     pub fn reload(&self) {
         // Fingerprint first, so an edit made while loading triggers another reload next time.
         let fingerprint = fingerprint(&self.dir);
-        let probed = probe_node();
-        let support = probed.as_ref().map(|(_, support)| *support).unwrap_or_default();
-        let (plugins, mut problems) = load_plugins(&self.dir, support);
-        if let Some((version, NodeSupport { permission: false, .. })) = &probed {
+        let node = choose_node();
+        let support = node.probed.as_ref().map(|(_, support)| *support).unwrap_or_default();
+        let (plugins, mut problems) = load_plugins(&node.program, &self.dir, support);
+        if let Some((version, NodeSupport { permission: false, .. })) = &node.probed {
             problems.insert(0, too_old(version));
         }
         if plugins.is_empty() && problems.is_empty() {
             problems.push(format!("No plugins found. Add .js files to {}", self.dir.display()));
         }
-        info!("loaded {} plugin(s) from {} with {}", plugins.len(), self.dir.display(), node_program().display());
+        info!("loaded {} plugin(s) from {} with {}", plugins.len(), self.dir.display(), node.program.display());
         for problem in &problems {
             warn!("plugin problem: {problem}");
         }
-        *self.inner.write().unwrap() = Inner { plugins, problems, fingerprint: Some(fingerprint), support };
+        *self.inner.write().unwrap() = Inner { plugins, problems, fingerprint: Some(fingerprint), node: node.program, support };
     }
 
     /// Reload if anything in the plugins folder changed. Returns whether it did.
@@ -569,10 +597,13 @@ impl Registry {
         on_done: impl FnOnce(RunReport) + Send + 'static,
     ) -> JoinHandle<()> {
         self.first_run.store(false, Ordering::Relaxed);
-        let support = self.inner.read().unwrap().support;
+        let (node, support) = {
+            let inner = self.inner.read().unwrap();
+            (inner.node.clone(), inner.support)
+        };
         let flags = permissions::run_flags(&plugin.declared, support, keydeck_dir(&self.dir));
         let clipboard = clipboard.filter(|_| plugin.declared.has(permissions::Permission::Clipboard));
-        let mut cmd = node_command(&self.dir, &flags);
+        let mut cmd = node_command(&node, &self.dir, &flags);
         cmd.arg("run")
             .arg(&plugin.file)
             .args(&args)
@@ -791,22 +822,23 @@ mod tests {
     }
 
     #[test]
-    fn installed_node_comes_first_and_the_bundled_one_is_the_fallback() {
-        let root = std::env::temp_dir().join(format!("keydeck-node-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (on_path, install) = (root.join("nodejs"), root.join("KeyDeck").join("node"));
-        std::fs::create_dir_all(&on_path).unwrap();
-        std::fs::create_dir_all(&install).unwrap();
-        std::fs::write(on_path.join(NODE_EXE), "").unwrap();
-        let bundled = install.join(NODE_EXE);
-        std::fs::write(&bundled, "").unwrap();
-        let empty = root.join("empty");
+    fn installed_node_comes_first_unless_the_bundled_one_enforces_more() {
+        let node = |program: &str, probe: Option<&str>| NodeChoice {
+            program: PathBuf::from(program),
+            probed: probe.and_then(permissions::parse_probe),
+        };
+        let installed = |probe| Some(node("node", probe));
+        let bundled = Some(node("C:\\KeyDeck\\node\\node.exe", Some("v26.15.0 true true")));
+        let pick = |installed, bundled| pick_node(installed, bundled).program;
+        let bundled_path = PathBuf::from("C:\\KeyDeck\\node\\node.exe");
 
-        assert_eq!(pick_node(&[empty.clone(), on_path.clone()], Some(bundled.clone())), PathBuf::from("node"));
-        assert_eq!(pick_node(&[empty.clone()], Some(bundled.clone())), bundled);
-        assert_eq!(pick_node(&[empty.clone()], Some(root.join("missing.exe"))), PathBuf::from("node"));
-        assert_eq!(pick_node(&[], None), PathBuf::from("node"));
-        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(pick(installed(Some("v26.1.0 true true")), bundled.clone()), PathBuf::from("node"), "as strong: the installed one");
+        assert_eq!(pick(installed(Some("v24.21.0 true false")), bundled.clone()), bundled_path, "cannot block network");
+        assert_eq!(pick(installed(Some("v20.0.0 false false")), bundled.clone()), bundled_path, "too old");
+        assert_eq!(pick(installed(None), bundled.clone()), bundled_path, "does not run");
+        assert_eq!(pick(installed(Some("v20.0.0 false false")), None), PathBuf::from("node"), "portable: nothing bundled");
+        assert_eq!(pick(None, bundled.clone()), bundled_path, "nothing installed");
+        assert_eq!(pick(None, None), PathBuf::from("node"));
     }
 
     #[test]
@@ -935,7 +967,7 @@ mod tests {
     // --- permissions (needs Node 22.13 or later to enforce them) ---
 
     fn enforced() -> bool {
-        probe_node().is_some_and(|(_, support)| support.permission)
+        choose_node().probed.is_some_and(|(_, support)| support.permission)
     }
 
     fn run_query(registry: &Registry, query: &str, clipboard: Option<&str>) -> RunReport {
