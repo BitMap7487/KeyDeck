@@ -8,6 +8,12 @@ use serde::Serialize;
 use crate::query::{split_query, strip_command_prefix};
 use crate::state::State;
 
+/// Added when the query starts with a plugin's trigger exactly. Fuzzy scores grow with the length
+/// of the query, so without it an app whose long name happens to hold the letters of the whole
+/// query (`echo hi there` in "Technische ondersteuning") beats the plugin named `echo`. Stays
+/// below KeyDeck's own commands.
+const EXACT_TRIGGER_BONUS: i64 = 5_000;
+
 pub const MAX_RESULTS: usize = 50;
 /// The most programs from `PATH` shown in one result list. There are hundreds of them, and the
 /// fourth `git-something` is almost never what you wanted.
@@ -118,7 +124,9 @@ pub fn rank<'a>(
                 let pattern = Pattern::parse(&command, CaseMatching::Ignore, Normalization::Smart);
                 pattern.score(Utf32Str::new(&c.haystack, &mut buf), &mut matcher)?
             };
-            Some((i64::from(score) + i64::from(c.bias) + usage.boost(&c.id, now), c))
+            let exact = c.kind == Kind::Plugin && command.eq_ignore_ascii_case(&c.label);
+            let bonus = if exact { EXACT_TRIGGER_BONUS } else { 0 };
+            Some((i64::from(score) + i64::from(c.bias) + bonus + usage.boost(&c.id, now), c))
         })
         .collect();
 
@@ -248,6 +256,23 @@ mod tests {
         assert_eq!(ids(&search(all.iter(), "vs code")), ["app:visual studio code"]);
         // The word after a one-word command is an argument, so `git status` still finds git.
         assert_eq!(ids(&search(all.iter(), "git status")), ["exe:git"]);
+    }
+
+    #[test]
+    fn a_plugin_whose_trigger_matches_exactly_beats_apps_that_fuzzy_match_the_whole_query() {
+        let mut echo = candidate("plugin:echo", Kind::Plugin, "Echo Command", "echo Echo Command", 1, 30);
+        echo.label = "echo".to_string();
+        let all = [
+            candidate("app:technische ondersteuning", Kind::App, "Technische ondersteuning", "Technische ondersteuning", 0, 0),
+            echo,
+        ];
+        let mut usage = State::default();
+        for _ in 0..100 {
+            usage.record("app:technische ondersteuning", 0);
+        }
+        for query in ["echo hi there", "ECHO hi there", "echo"] {
+            assert_eq!(ids(&rank(all.iter(), query, &usage, 0))[0], "plugin:echo", "query {query:?}");
+        }
     }
 
     #[test]
