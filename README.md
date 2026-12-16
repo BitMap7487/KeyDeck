@@ -3,7 +3,7 @@
 </p>
 
 > [!IMPORTANT]
-> KeyDeck is a paused prototype for Windows, built with Rust, Tauri, React and TypeScript. There is no installer or release yet.
+> KeyDeck is a keyboard launcher for Windows, built with Rust, Tauri, React and TypeScript. Get the installer from the [latest release](https://github.com/BitMap7487/KeyDeck/releases/latest); after that, KeyDeck updates itself.
 
 ## <img src="assets/title-features.svg" width="848" alt="Features">
 
