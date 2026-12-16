@@ -63,6 +63,14 @@ pub struct State {
     history: Vec<HistoryEntry>,
     /// The permissions approved per plugin file (see `permissions::approval_key`), or `["full"]`.
     approvals: BTreeMap<String, Vec<String>>,
+    /// The welcome window was closed once. A file from before it existed counts as seen, so it
+    /// only shows on a fresh install.
+    #[serde(default = "seen_before")]
+    welcomed: bool,
+}
+
+fn seen_before() -> bool {
+    true
 }
 
 impl State {
@@ -163,12 +171,26 @@ impl Store {
         self.state.lock().unwrap()
     }
 
-    /// Forget top picks, ranking boosts and command history. Approved plugin permissions are
-    /// kept. Saved right away.
+    /// Forget top picks, ranking boosts and command history. Approved plugin permissions and
+    /// whether the welcome was seen are kept. Saved right away.
     pub fn clear(&self) {
         let mut state = self.lock();
-        *state = State { approvals: std::mem::take(&mut state.approvals), ..State::default() };
+        *state = State { approvals: std::mem::take(&mut state.approvals), welcomed: state.welcomed, ..State::default() };
         self.save(&state);
+    }
+
+    /// Whether the welcome window was closed before.
+    pub fn welcomed(&self) -> bool {
+        self.lock().welcomed
+    }
+
+    /// Remember that the welcome window was closed, and save.
+    pub fn set_welcomed(&self) {
+        let mut state = self.lock();
+        if !state.welcomed {
+            state.welcomed = true;
+            self.save(&state);
+        }
     }
 
     fn save(&self, state: &State) {
@@ -362,6 +384,27 @@ mod tests {
         assert_eq!(again.approval("c:\\plugins\\a.js"), Some(vec!["shell".to_string()]));
         again.revoke("c:\\plugins\\a.js");
         assert_eq!(Store::load(path.clone()).approval("c:\\plugins\\a.js"), None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn welcome_shows_on_a_fresh_install_until_it_is_closed() {
+        let path = std::env::temp_dir().join(format!("keydeck-welcome-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::load(path.clone());
+        assert!(!store.welcomed());
+        store.set_welcomed();
+        store.clear();
+        assert!(store.welcomed(), "clearing history keeps it");
+        assert!(Store::load(path.clone()).welcomed());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn welcome_stays_hidden_after_updating_from_a_version_without_it() {
+        let path = std::env::temp_dir().join(format!("keydeck-welcome-old-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"usage":{},"history":[],"approvals":{}}"#).unwrap();
+        assert!(Store::load(path.clone()).welcomed());
         let _ = std::fs::remove_file(&path);
     }
 }

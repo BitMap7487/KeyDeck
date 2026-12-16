@@ -14,6 +14,7 @@ mod state;
 mod toast;
 mod tray;
 mod updates;
+mod welcome;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, RwLock};
@@ -747,6 +748,7 @@ pub fn run() {
             panel::create_window(handle)?;
             tray::build(handle)?;
             reload_config(handle, false);
+            welcome::open_on_first_start(handle);
             // Index apps in the background; the launcher re-searches when it is done.
             refresh_plugins(handle);
             // A development build would always find the released version newer.
@@ -780,9 +782,15 @@ pub fn run() {
             settings::revoke_plugin,
             panel::resize_panel,
             panel::hide_panel,
-            panel::panel_action
+            panel::panel_action,
+            welcome::close_welcome
         ])
         .on_window_event(|window, event| {
+            if window.label() == welcome::LABEL {
+                if let WindowEvent::Destroyed = event {
+                    welcome::closed(window.app_handle());
+                }
+            }
             // Auto-hide when the user clicks away.
             if window.label() == panel::LABEL {
                 if let WindowEvent::Focused(false) = event {

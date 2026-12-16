@@ -6,10 +6,11 @@ import App from './App.tsx'
 import Toast from './Toast.tsx'
 import Settings from './Settings.tsx'
 import Panel from './Panel.tsx'
+import Welcome from './Welcome.tsx'
 
 // One bundle serves every window: the launcher ("main"), the notification ("toast"), the
-// settings ("settings") and the tray panel ("panel").
-const pages: Record<string, () => JSX.Element | null> = { toast: Toast, settings: Settings, panel: Panel }
+// settings ("settings"), the tray panel ("panel") and the first-start tour ("welcome").
+const pages: Record<string, () => JSX.Element | null> = { toast: Toast, settings: Settings, panel: Panel, welcome: Welcome }
 const Root = pages[getCurrentWindow().label] ?? App
 
 createRoot(document.getElementById('root')!).render(

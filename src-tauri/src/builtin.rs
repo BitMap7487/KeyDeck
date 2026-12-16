@@ -32,6 +32,7 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("plugins", "KeyDeck: Open plugins folder", "Where your plugins live", "plugins plugin folder directory open scripts"),
     ("logs", "KeyDeck: View logs", "Open the log folder", "logs log view open debug folder"),
     ("settings", "KeyDeck: Settings", "Change the hotkey, plugins, aliases and more", "settings preferences options"),
+    ("welcome", "KeyDeck: Welcome tour", "How KeyDeck works, and change the hotkey", "welcome tour intro introduction help guide"),
     ("update", "KeyDeck: Check for updates", "Download and install a newer version", "update updates upgrade version check"),
     ("autostart", "KeyDeck: Toggle launch at login", "Start KeyDeck when Windows starts", "autostart startup login launch boot toggle"),
     ("quit", "KeyDeck: Quit", "Exit KeyDeck completely", "quit exit close stop shutdown"),
@@ -266,6 +267,7 @@ pub fn run(app: &AppHandle, name: &str, query: &str) {
         "autostart" => tray::toggle_autostart(app),
         "update" => crate::updates::check(app, true),
         "settings" => crate::settings::open(app, "general"),
+        "welcome" => crate::welcome::open(app),
         "quit" => tray::quit_app(app),
         other => log::warn!("unknown built-in command: {other}"),
     }

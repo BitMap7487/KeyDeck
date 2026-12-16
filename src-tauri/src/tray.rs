@@ -22,6 +22,7 @@ const ID_LOGS: &str = "logs";
 const ID_AUTOSTART: &str = "autostart";
 const ID_UPDATE: &str = "update";
 const ID_SETTINGS: &str = "settings";
+const ID_WELCOME: &str = "welcome";
 const ID_QUIT: &str = "quit";
 
 /// The disabled menu line that says whether the hotkey is registered.
@@ -35,6 +36,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let hotkey = MenuItemBuilder::new("Hotkey: …").enabled(false).build(app)?;
     let plugins = MenuItemBuilder::with_id(ID_PLUGINS, "Open plugins folder").build(app)?;
     let settings = MenuItemBuilder::with_id(ID_SETTINGS, "Settings").build(app)?;
+    let welcome = MenuItemBuilder::with_id(ID_WELCOME, "Welcome tour").build(app)?;
     let config = MenuItemBuilder::with_id(ID_CONFIG, "Open config file").build(app)?;
     let reload = MenuItemBuilder::with_id(ID_RELOAD, "Reload config").build(app)?;
     let logs = MenuItemBuilder::with_id(ID_LOGS, "View logs").build(app)?;
@@ -48,6 +50,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .item(&open)
         .item(&hotkey)
         .item(&settings)
+        .item(&welcome)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&plugins)
         .item(&logs)
@@ -66,6 +69,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             ID_OPEN => crate::open_launcher(app),
             ID_SETTINGS => crate::settings::open(app, "general"),
+            ID_WELCOME => crate::welcome::open(app),
             ID_PLUGINS => open_plugins_folder(app),
             ID_LOGS => open_logs(app),
             ID_CONFIG => open_config(),
