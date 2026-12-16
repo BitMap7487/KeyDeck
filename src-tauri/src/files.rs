@@ -28,6 +28,9 @@ pub const SEARCH_ID: &str = "files:search";
 const UNAVAILABLE_ID: &str = "files:unavailable";
 
 const MAX_FILES: usize = 50;
+/// Everything matches any part of a name and returns results by name, so it is asked for more
+/// than are shown and KeyDeck picks the best.
+const EVERYTHING_FETCH: usize = 500;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// The Windows Search process is closed after this long without a search.
@@ -123,19 +126,20 @@ pub fn hits(paths: &[PathBuf], text: &str, usage: &State, now: u64) -> Vec<Searc
     let pattern = Pattern::parse(text, CaseMatching::Ignore, Normalization::Smart);
     let mut buf = Vec::new();
     let mut seen = HashSet::new();
-    let mut scored: Vec<(Option<i64>, Candidate)> = paths
+    let mut scored: Vec<(Option<i64>, &PathBuf, Candidate)> = paths
         .iter()
         .filter(|path| seen.insert(path.to_string_lossy().to_lowercase()))
         .map(|path| {
-            let c = candidate(path, path.is_dir());
+            let c = candidate(path, false);
             let score = pattern
                 .score(Utf32Str::new(&c.haystack, &mut buf), &mut matcher)
                 .map(|score| i64::from(score) + usage.boost(&c.id, now));
-            (score, c)
+            (score, path, c)
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0));
-    scored.into_iter().take(MAX_FILES).map(|(_, c)| c.hit("")).collect()
+    // Only the rows that are shown are looked up on disk.
+    scored.into_iter().take(MAX_FILES).map(|(_, path, _)| candidate(path, path.is_dir()).hit("")).collect()
 }
 
 /// The words to search for. Quotes keep words together; leading `-` and `/` are dropped so a
@@ -210,7 +214,7 @@ fn everything(es: &Path, words: &[String]) -> Result<Vec<PathBuf>, String> {
     // Exported to a file, which is UTF-8; what es.exe prints depends on the console code page.
     let out = std::env::temp_dir().join(format!("keydeck-es-{}-{}.txt", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let mut cmd = Command::new(es);
-    cmd.args(["-n", &MAX_FILES.to_string(), "-export-txt"])
+    cmd.args(["-n", &EVERYTHING_FETCH.to_string(), "-export-txt"])
         .arg(&out)
         .args(words)
         .stdin(Stdio::null())
