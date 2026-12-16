@@ -29,6 +29,8 @@ pub struct Config {
     pub disabled_plugins: Vec<String>,
     /// Look for a newer KeyDeck when it starts.
     pub check_updates: bool,
+    /// Find files and folders with `f <name>`, and offer that under every search.
+    pub file_search: bool,
 }
 
 impl Default for Config {
@@ -41,6 +43,7 @@ impl Default for Config {
             quicklinks: crate::links::defaults(),
             disabled_plugins: Vec::new(),
             check_updates: true,
+            file_search: true,
         }
     }
 }
@@ -402,6 +405,17 @@ mod tests {
         let config = load(&path).config;
         assert!(!config.path_programs);
         assert_eq!(config.hide, ["git-*", "Discord"]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn file_search_is_on_unless_switched_off() {
+        let path = temp_file("files");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        assert!(load(&path).config.file_search);
+        std::fs::write(&path, r#"{ "fileSearch": false }"#).unwrap();
+        assert!(!load(&path).config.file_search);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

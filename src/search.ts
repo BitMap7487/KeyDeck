@@ -2,7 +2,7 @@
 export type Hit = {
   /** Stable identity, e.g. `plugin:echo` or `app:visual studio code`. */
   id: string
-  kind: 'plugin' | 'app' | 'exe' | 'builtin' | 'history' | 'alias' | 'answer' | 'link'
+  kind: 'plugin' | 'app' | 'exe' | 'builtin' | 'history' | 'alias' | 'answer' | 'link' | 'file'
   title: string
   description: string
   /** A plugin's trigger; empty for apps and programs. */
@@ -28,6 +28,9 @@ export type Status = {
   /** The plugins folder was just created and nothing has been run yet. */
   firstRun: boolean
 }
+
+/** The "Search files for …" row; running it types `f <query>` instead. Keep in sync with files.rs. */
+export const FILE_SEARCH_ID = 'files:search'
 
 export function optionId(listId: string, index: number) {
   return `${listId}-${index}`

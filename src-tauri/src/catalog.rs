@@ -39,6 +39,8 @@ pub enum Kind {
     Answer,
     /// A quicklink: a web search or a bookmarked URL.
     Link,
+    /// A file or folder found by file search, or the row that starts one.
+    File,
 }
 
 /// One thing that can be run.

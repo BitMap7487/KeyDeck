@@ -125,6 +125,9 @@ function Editor({
             <Row title="Programs on PATH" help="Also find command-line programs such as docker and git">
               <Toggle label="Programs on PATH" on={config.pathPrograms} onChange={(on) => commit({ ...config, pathPrograms: on })} />
             </Row>
+            <Row title="File search" help="Find files and folders with f and a name, using Everything if it runs, else Windows Search">
+              <Toggle label="File search" on={config.fileSearch} onChange={(on) => commit({ ...config, fileSearch: on })} />
+            </Row>
             <Row title="Check for updates at startup" help="Tell me when a newer version is out">
               <Toggle label="Check for updates at startup" on={config.checkUpdates} onChange={(on) => commit({ ...config, checkUpdates: on })} />
             </Row>

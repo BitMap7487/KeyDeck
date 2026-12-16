@@ -26,7 +26,7 @@
 - Result list that grows the window downward, with `Up`/`Down` to select and `Enter` to run
 - `Enter` closes the launcher instantly and runs the plugin in the background; whatever it prints and returns is logged
 - Plugins are plain Node.js files, auto-loaded from a folder: no registration step. New and edited plugins are picked up automatically, even while the launcher is open
-- **Settings window:** change the hotkey (click Change and press the keys), switch plugins on or off, edit aliases, quicklinks and hidden apps, and turn launch at login, programs on `PATH` and the update check on or off. Open it from the tray menu, the tray panel or by typing `settings`. Changes are saved to `config.json` right away
+- **Settings window:** change the hotkey (click Change and press the keys), switch plugins on or off, edit aliases, quicklinks and hidden apps, and turn launch at login, programs on `PATH`, file search and the update check on or off. Open it from the tray menu, the tray panel or by typing `settings`. Changes are saved to `config.json` right away
 - **Tray panel:** left-click the tray icon for the quick switches, the hotkey, links into the settings window, Check for updates and Quit. Right-click still shows the tray menu with Open KeyDeck, hotkey status, Settings, Welcome tour, Open plugins folder, View logs and Quit
 - **Welcome tour:** the very first start opens a short tour: the hotkey (change it right there), the tray icon, plugins and settings. It shows once; open it again from the tray menu (Welcome tour) or by typing `welcome`
 - **Updates:** KeyDeck looks for a newer release when it starts and says so; Check for updates (tray, panel, settings or `update` in the launcher) installs it and restarts
@@ -40,7 +40,8 @@
 - Arguments after the trigger are passed to the plugin: `echo hello "big world"` runs `echo` with `["hello", "big world"]`. Plugins that declare their arguments show a hint while you type (`base64 <text>`)
 - **Quick answers:** sums (`12 * (3 + 4)`, `2^10`) and unit conversions (`10 km to mi`, `100 c to f`, `1 gib to mb`) are answered on top of the list. `Enter` copies the answer
 - **Quicklinks:** `g cats` searches Google, and `ddg`, `yt`, `wiki` and `gh` work the same way. Add your own in `config.json`
-- **Actions:** `Tab` (or `Ctrl + K`) opens a menu for the selected result: run a plugin and copy its output, show a plugin or app in Explorer, run an app as administrator, or copy a quicklink
+- **File search:** `f roadmap` finds files and folders by name; `Enter` opens one, and files you open often rank higher. Every other search ends with a **Search files for “…”** row that switches to `f`. It uses [Everything](https://www.voidtools.com) when its command-line tool `es.exe` is on your `PATH` or in Everything's folder and Everything is running (every file on your drives), and otherwise the Windows Search index (the folders Windows indexes, by default your user folders), through a hidden PowerShell process that closes after five idle minutes. With file search on, `f` is no longer free as an alias or plugin trigger; switch it off in the settings or with `fileSearch` in `config.json`
+- **Actions:** `Tab` (or `Ctrl + K`) opens a menu for the selected result: run a plugin and copy its output, show a plugin, app or file in Explorer, run an app as administrator, copy a quicklink or a file's path
 
 </details>
 
@@ -131,6 +132,7 @@ Test with `cargo test` in `src-tauri`, build with `npm run tauri build`. To bund
 - **`quicklinks`:** a keyword and the URL it opens. `{query}` is replaced by what you type after the keyword (`g cats`), and a URL without it is a bookmark. Typing only the keyword of a search opens the site. Your list replaces the default one (`g`, `ddg`, `yt`, `wiki`, `gh`), so copy the ones you want to keep. A keyword must be a single word and the URL must start with `https://` or `http://`.
 - **`disabledPlugins`:** triggers of plugins that stay in the folder but never show up. The settings window fills this in when you switch a plugin off.
 - **`checkUpdates`:** set to `false` to stop KeyDeck looking for a newer version when it starts. Default `true`.
+- **`fileSearch`:** set to `false` to turn off `f <name>` and the **Search files for** row. Default `true`.
 - The log shows the hotkey and the number of aliases loaded at startup, and **Reload config** shows them in a notification. Use **Reload config** in the tray menu to apply changes without restarting. A broken file never stops KeyDeck from starting; it falls back to the defaults and shows what is wrong.
 
 </details>

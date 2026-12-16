@@ -12,6 +12,7 @@ export type Config = {
   quicklinks: Record<string, string>
   disabledPlugins: string[]
   checkUpdates: boolean
+  fileSearch: boolean
 }
 
 /** A plugin as the settings show it, with what it asks for and whether that is allowed. */

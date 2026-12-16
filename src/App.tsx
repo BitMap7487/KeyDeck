@@ -4,7 +4,7 @@ import { LogicalSize } from '@tauri-apps/api/dpi'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Hint } from './Key'
 import { ResultList } from './ResultList'
-import { optionId, type Action, type Approval, type Hit, type Status } from './search'
+import { FILE_SEARCH_ID, optionId, type Action, type Approval, type Hit, type Status } from './search'
 
 /** Window width. Keep in sync with tauri.conf.json and WIDTH in lib.rs. */
 const WINDOW_WIDTH = 560
@@ -172,7 +172,14 @@ export default function App() {
   }
 
   const run = (hit: Hit | undefined) => {
-    if (hit) ask(() => invoke<Approval | null>('run_command', { id: hit.id, query }))
+    if (hit?.id === FILE_SEARCH_ID) {
+      setMenu(null)
+      setHistory(null)
+      setQuery(`f ${query.replace(/^\s*>/, '').trim()}`)
+      inputRef.current?.focus()
+    } else if (hit) {
+      ask(() => invoke<Approval | null>('run_command', { id: hit.id, query }))
+    }
   }
 
   // Remember the approval, then run what asked for it again.

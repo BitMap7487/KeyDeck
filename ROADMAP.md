@@ -74,7 +74,7 @@ How to read it: the **Done** section is what exists today. Each release has a go
 - [x] **Should: Plugin permissions.** Plugins declare what they need (`shell`, `files`, `network`, `clipboard`) and you approve it before the first run, and again only when a plugin asks for more. Node.js's permission model holds them to it, and loading the list runs every plugin with no permissions. Plugins without a list ask for full access, so existing ones keep working. Limits: `shell` is as good as full access, network can only be blocked from Node.js 25, and Node.js calls this a seat belt, not a sandbox for hostile code.
 - [ ] **Should: Warm Node process.** Keep a long-lived worker so a run does not pay Node startup (roughly 50-100 ms). Measure first, and only do this if latency is actually noticeable.
 - [ ] **Should: Persistent plugin state.** A per-plugin key-value store, with secrets and API keys kept in the Windows Credential Manager.
-- [ ] **Should: File search.** Windows Search Index, or "Everything" (Voidtools) via CLI, alongside commands.
+- [x] **Should: File search.** `f <name>`, with a "Search files for" row under every search. Everything (Voidtools) through `es.exe` when it is installed and running, the Windows Search index otherwise.
 - [ ] **Could: Plugin install.** `keydeck install <git-url>` for one-command install and update. Depends on permissions being in place.
 
 ### v0.4 "Polish and reach": nice things once the base is solid

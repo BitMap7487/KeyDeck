@@ -3,6 +3,7 @@ mod apps;
 mod builtin;
 mod catalog;
 mod config;
+mod files;
 mod filter;
 mod links;
 mod panel;
@@ -17,10 +18,12 @@ mod updates;
 mod welcome;
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::{Mutex, RwLock};
 
 use apps::AppIndex;
 use catalog::SearchHit;
+use files::FileSearch;
 use plugins::{PLUGIN_ID_PREFIX, Registry, Status};
 use state::Store;
 use tauri::{
@@ -180,6 +183,7 @@ fn search_all(
     aliases: &Aliases,
     filters: &Filters,
     quicklinks: &Quicklinks,
+    files: &FileSearch,
     query: &str,
 ) -> Vec<SearchHit> {
     // `!!` offers to repeat the last command.
@@ -192,6 +196,13 @@ fn search_all(
     }
 
     let query = aliases.expand(query);
+    // `f <name>` lists files and nothing else.
+    if let Some(text) = files::file_query(&query).filter(|_| files.enabled()) {
+        return match files.find(text) {
+            Ok(found) => files::hits(&found, text, &store.lock(), state::unix_now()),
+            Err(reason) => vec![files::unavailable_hit(&reason)],
+        };
+    }
     let plugins = registry.candidates();
     let builtins = builtin::candidates(&query, &aliases.0.read().unwrap());
     let links = links::candidates(&query, &quicklinks.0.read().unwrap());
@@ -207,20 +218,28 @@ fn search_all(
     if let Some(answer) = answers::answer(&query) {
         hits.insert(0, answer);
     }
+    if files.enabled() && !query::strip_command_prefix(&query).is_empty() {
+        hits.push(files::search_hit(&query));
+    }
     hits
 }
 
+/// Async, so a file search (tens of milliseconds, about a second when Windows Search has to
+/// start) never holds up the window.
 #[tauri::command]
-fn search(
-    registry: State<'_, Registry>,
-    apps: State<'_, AppIndex>,
-    store: State<'_, Store>,
-    aliases: State<'_, Aliases>,
-    filters: State<'_, Filters>,
-    quicklinks: State<'_, Quicklinks>,
-    query: String,
-) -> Vec<SearchHit> {
-    search_all(&registry, &apps, &store, &aliases, &filters, &quicklinks, &query)
+async fn search(app: AppHandle, query: String) -> Vec<SearchHit> {
+    let (Some(registry), Some(apps), Some(store), Some(aliases), Some(filters), Some(quicklinks), Some(files)) = (
+        app.try_state::<Registry>(),
+        app.try_state::<AppIndex>(),
+        app.try_state::<Store>(),
+        app.try_state::<Aliases>(),
+        app.try_state::<Filters>(),
+        app.try_state::<Quicklinks>(),
+        app.try_state::<FileSearch>(),
+    ) else {
+        return Vec::new();
+    };
+    search_all(&registry, &apps, &store, &aliases, &filters, &quicklinks, &files, &query)
 }
 
 /// Id of the "run the last command" result.
@@ -304,6 +323,7 @@ fn run_command(
     aliases: State<'_, Aliases>,
     filters: State<'_, Filters>,
     quicklinks: State<'_, Quicklinks>,
+    files: State<'_, FileSearch>,
     id: String,
     query: String,
 ) -> Option<ApprovalRequest> {
@@ -319,7 +339,7 @@ fn run_command(
         return None;
     }
     let (id, query) = if let Some(name) = id.strip_prefix(builtin::ALIAS_ROW_PREFIX) {
-        match search_all(&registry, &apps, &store, &aliases, &filters, &quicklinks, name).into_iter().next() {
+        match search_all(&registry, &apps, &store, &aliases, &filters, &quicklinks, &files, name).into_iter().next() {
             Some(hit) => (hit.id, name.to_string()),
             None => {
                 hide_launcher(&window);
@@ -359,6 +379,18 @@ fn run_command(
 
     if id.starts_with(PLUGIN_ID_PREFIX) {
         run_plugin(&app, &registry, &store, &id, &query, &expanded, false);
+        return None;
+    }
+
+    if let Some(path) = id.strip_prefix(files::ID_PREFIX) {
+        match files::open(Path::new(path)) {
+            Ok(()) => store.record(&id, &query),
+            Err(message) => toast::show(&app, Toast { kind: Kind::Error, title: "Could not open".into(), body: message }),
+        }
+        return None;
+    }
+    // The file search rows that are not a file: the launcher handles "Search files for".
+    if id.starts_with("files:") {
         return None;
     }
 
@@ -469,6 +501,8 @@ fn get_actions(apps: State<'_, AppIndex>, id: String) -> Vec<Action> {
         vec![action("run", "Open in browser"), action("copy", "Copy link")]
     } else if id.starts_with(answers::ID_PREFIX) {
         vec![action("run", "Copy answer")]
+    } else if id.starts_with(files::ID_PREFIX) {
+        vec![action("run", "Open"), action("reveal", "Show in Explorer"), action("copy", "Copy path")]
     } else {
         vec![action("run", "Run")]
     }
@@ -517,6 +551,11 @@ fn run_action(
                 None => Err(format!("There is no plugin called {trigger}")),
             }
         }
+        ("copy", "file") => {
+            copy_to_clipboard(&app, id.strip_prefix(files::ID_PREFIX).unwrap_or_default(), "Path copied");
+            Ok(())
+        }
+        ("reveal", "file") => apps::reveal(Path::new(id.strip_prefix(files::ID_PREFIX).unwrap_or_default())),
         ("reveal", "app" | "exe") => match apps.file(&id) {
             Some(file) => apps::reveal(&file),
             None => Err("This app has no file to show".to_string()),
@@ -674,6 +713,9 @@ pub(crate) fn reload_config(app: &AppHandle, announce: bool) {
     if let Some(store) = app.try_state::<Aliases>() {
         *store.0.write().unwrap() = aliases;
     }
+    if let Some(files) = app.try_state::<FileSearch>() {
+        files.set_enabled(loaded.config.file_search);
+    }
 
     let warnings: Vec<String> = loaded.warning.into_iter().chain(alias_problems).chain(link_problems).collect();
     let mut clean = warnings.is_empty();
@@ -738,6 +780,7 @@ pub fn run() {
             app.manage(Aliases(RwLock::new(HashMap::new())));
             app.manage(Filters(RwLock::new(filter::FilterSet::default())));
             app.manage(Quicklinks(RwLock::new(BTreeMap::new())));
+            app.manage(FileSearch::new());
             app.manage(ToastState::new());
             app.manage(ActiveHotkey(Mutex::new(None)));
             app.manage(settings::OpenTab(Mutex::new("general".into())));
